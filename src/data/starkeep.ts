@@ -34,6 +34,7 @@
 import {
   assertCompleteRideSessionInput,
   dayNotFound,
+  ridePlanInUse,
   ridePlanNotFound,
   sameRide,
   type DataLayer,
@@ -690,6 +691,11 @@ export function createStarkeepDataLayerFromRows(rows: RowClient): DataLayer {
       if (skipped === "missing") throw dayNotFound(dayId);
     },
     async completeRideSession(input) {
+      // Read, then insert or patch: two concurrent calls on one device can
+      // both find no session and insert two for the same day and date. The
+      // row API has no unique index to stop it (Supabase's
+      // sessions_one_ride_per_day_date does); left as is, since one device
+      // finishes one ride at a time.
       assertCompleteRideSessionInput(input);
       const { workoutDayId, ridePlanId, ridePlanVersion, date } = input;
       if (!(await ridePlans.getRidePlan(ridePlanId, ridePlanVersion))) throw ridePlanNotFound(ridePlanId);
@@ -715,5 +721,10 @@ export function createStarkeepDataLayerFromRows(rows: RowClient): DataLayer {
     },
     ...createRideAnalytics(rows),
     ...ridePlans,
+    async deleteRidePlan(planId) {
+      const user = await first<DayRow>(T.days, { ride_plan_id: planId, ...LIVE });
+      if (user) throw ridePlanInUse(planId, user.name);
+      await ridePlans.deleteRidePlan(planId);
+    },
   };
 }

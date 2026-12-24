@@ -3,9 +3,26 @@ import { DAY_MS, dailyLoad, dateFromDayNumber, dayNumber, localDate, type LoadIt
 import type { AthleteSettings, DailyTrainingLoad, ExternalActivity } from "../types.js";
 import type { SyncStore } from "./store.js";
 
+/** A session as the strength-TSS rule sees it: `ridePlanId` and `hasSets` omitted count as null and false. */
+export interface StrengthTssSession {
+  id: string;
+  performedOn: string;
+  ridePlanId?: string | null;
+  hasSets?: boolean;
+}
+
+/**
+ * Whether a session earns the fixed strength TSS (AI-898): it is not a ride
+ * (`ridePlanId` null), or it is a ride with at least one set logged too. A
+ * ride-only session earns none: its ride arrives as an external activity with
+ * its own TSS, so counting it here would count it twice.
+ */
+export const earnsStrengthTss = (s: Pick<StrengthTssSession, "ridePlanId" | "hasSets">): boolean =>
+  s.ridePlanId == null || s.hasSets === true;
+
 export function loadItems(
   activities: readonly ExternalActivity[],
-  sessions: readonly { id: string; performedOn: string; ridePlanId?: string | null }[],
+  sessions: readonly StrengthTssSession[],
   settings: Pick<AthleteSettings, "strengthSessionTss">,
   defaultTimeZone: string,
 ): LoadItem[] {
@@ -23,8 +40,7 @@ export function loadItems(
     });
   }
   for (const s of sessions) {
-    // A ride session (AI-898) is not strength: its ride is an activity above.
-    if (s.ridePlanId != null) continue;
+    if (!earnsStrengthTss(s)) continue;
     items.push({
       id: s.id,
       startedAt: `${s.performedOn}T12:00:00.000Z`,

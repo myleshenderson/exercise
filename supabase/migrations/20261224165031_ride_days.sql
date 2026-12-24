@@ -25,6 +25,13 @@ alter table sessions
   add column completed_at timestamptz null,
   add constraint sessions_ride_plan_pair check ((ride_plan_id is null) = (ride_plan_version is null));
 
+-- One ride session per day and date, so two concurrent completeRideSession
+-- calls cannot both insert one (the loser gets 23505 and reads the winner
+-- back). No existing row can violate it: ride_plan_id was added just above,
+-- so every existing row has it null and falls outside the index.
+create unique index sessions_one_ride_per_day_date on sessions (workout_day_id, performed_on)
+  where ride_plan_id is not null and workout_day_id is not null;
+
 -- RLS, following 0003_harden_child_rls.sql: a non-null ride_plan_id must name a
 -- ride plan the caller owns. Every existing condition is kept: workout_days'
 -- policies are 0001's (user_id = auth.uid()); sessions' are 0003's.

@@ -8,6 +8,7 @@ import {
   assertRidePlanVersionNumber,
   assertCompleteRideSessionInput,
   dayNotFound,
+  ridePlanInUse,
   ridePlanNotFound,
   sameRide,
   sessionCompletesDay,
@@ -558,6 +559,9 @@ export function createMockDataLayer(opts?: { seed?: boolean; rides?: RideFixture
       return storeVersion(input.planId, plan, input.expectedVersion + 1, input);
     },
     async deleteRidePlan(planId) {
+      // The mock drops deleted days (deleteDay), so every day here is live.
+      const user = days.find((d) => d.ridePlanId === planId);
+      if (user) throw ridePlanInUse(planId, user.name);
       const plan = ridePlans.get(planId);
       if (plan && plan.deletedAt === null) plan.deletedAt = new Date().toISOString();
     },

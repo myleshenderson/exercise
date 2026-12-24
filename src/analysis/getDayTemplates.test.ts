@@ -56,6 +56,20 @@ describe("getDayTemplates (20260906180100_day_sequencing.sql)", () => {
       { workout_day_id: "dG", workout_day_name: "Empty", workout_day_position: 6, ...untracked, ...noExercise },
       // null program_position = next_position is null -> coalesce(..., false)
       { workout_day_id: "dH", workout_day_name: "P1 unpositioned", workout_day_position: 7, program_id: "p1", program_name: "Block", program_position: null, is_available: false, ...noExercise },
+      // 20261224165031_ride_days.sql: every row also carries the day's ride_plan_id, null here.
+    ].map((r) => ({ ...r, ride_plan_id: null })));
+  });
+
+  it("returns each day's ride_plan_id on every row, with or without exercises (20261224165031_ride_days.sql)", () => {
+    const rows = getDayTemplates({
+      ...tables,
+      workoutDays: [{ ...day("dA", "Upper", 0), ride_plan_id: "plan-1" }, { ...day("dG", "Empty", 6), ride_plan_id: "plan-2" }, day("dB", "Strength", 7)],
+    });
+    expect(rows.map((r) => [r.workout_day_id, r.exercise_id, r.ride_plan_id])).toEqual([
+      ["dA", "e2", "plan-1"],
+      ["dA", "e1", "plan-1"],
+      ["dG", null, "plan-2"],
+      ["dB", "e1", null],
     ]);
   });
 

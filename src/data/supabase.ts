@@ -8,6 +8,7 @@ import {
   assertRidePlanVersionNumber,
   assertCompleteRideSessionInput,
   dayNotFound,
+  ridePlanInUse,
   ridePlanNotFound,
   sameRide,
   type CompleteRideSessionInput,
@@ -948,6 +949,16 @@ export async function addRidePlanVersion(client: SupabaseClient, input: RidePlan
 /** Soft delete. Only a live plan is stamped, so a second delete keeps the first deleted_at. */
 export async function deleteRidePlan(client: SupabaseClient, planId: string): Promise<void> {
   if (!isPlanId(planId)) return;
+  // A live day still running the plan refuses the delete (AI-898).
+  const { data: user, error: userError } = await client
+    .from("workout_days")
+    .select("name")
+    .eq("ride_plan_id", planId)
+    .is("deleted_at", null)
+    .limit(1)
+    .maybeSingle();
+  if (userError) throw userError;
+  if (user) throw ridePlanInUse(planId, user.name as string);
   const { error } = await client
     .from("ride_plans")
     .update({ deleted_at: new Date().toISOString() })
@@ -1005,6 +1016,9 @@ export async function setDayRidePlan(client: SupabaseClient, dayId: string, ride
  * reuse, then writes one row: an update of that session, or an insert.
  * completed_at is only stamped while it is null, so a second call leaves the
  * first finish time (unless the session held a different ride or version).
+ * A unique violation (23505) from sessions_one_ride_per_day_date means a
+ * concurrent call won the race; the day's ride session for that date is read
+ * back and returned.
  */
 export async function completeRideSession(client: SupabaseClient, input: CompleteRideSessionInput): Promise<Session> {
   assertCompleteRideSessionInput(input);
@@ -1035,7 +1049,22 @@ export async function completeRideSession(client: SupabaseClient, input: Complet
         .insert({ workout_day_id: workoutDayId, performed_on: date, ...ride, completed_at: completedAt })
         .select(SESSION_WITH_SETS)
         .single();
-  if (error) throw error;
+  if (error) {
+    // sessions_one_ride_per_day_date: a concurrent call recorded a ride for
+    // this day and date first. Return that session.
+    if (error.code === "23505" && workoutDayId !== null) {
+      const { data: winner, error: rereadError } = await client
+        .from("sessions")
+        .select(SESSION_WITH_SETS)
+        .eq("workout_day_id", workoutDayId)
+        .eq("performed_on", date)
+        .not("ride_plan_id", "is", null)
+        .maybeSingle();
+      if (rereadError) throw rereadError;
+      if (winner) return sessionsFromRows([winner as DbRow])[0];
+    }
+    throw error;
+  }
   return sessionsFromRows([data as DbRow])[0];
 }
 

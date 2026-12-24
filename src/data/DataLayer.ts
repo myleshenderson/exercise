@@ -164,7 +164,9 @@ export interface DataLayer {
   // and `Ride plan <id> not found` when the plan is missing or deleted.
   addRidePlanVersion(input: RidePlanVersionInput): Promise<RidePlanVersion>;
   // Soft delete: the plan drops out of every read; its versions stay. A
-  // missing or already deleted plan is not an error (as deleteDay).
+  // missing or already deleted plan is not an error (as deleteDay). Throws
+  // `ridePlanInUse` while a live (not deleted) workout day runs the plan
+  // (AI-898), so no day is left pointing at a deleted ride.
   deleteRidePlan(planId: string): Promise<void>;
 }
 
@@ -206,6 +208,10 @@ export class RidePlanConflictError extends Error {
 
 /** The error every backend throws for a ride plan that is missing or deleted. */
 export const ridePlanNotFound = (planId: string): Error => new Error(`Ride plan ${planId} not found`);
+
+/** The error every backend's deleteRidePlan throws while a live workout day runs that plan (AI-898). */
+export const ridePlanInUse = (planId: string, dayName: string): Error =>
+  new Error(`Ride plan ${planId} is used by day "${dayName}"; clear it with set_day_ride_plan first`);
 
 /** The error every backend throws for a workout day that is missing or deleted (AI-898). */
 export const dayNotFound = (dayId: string): Error => new Error(`Workout day ${dayId} not found`);

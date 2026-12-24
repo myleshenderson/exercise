@@ -9,7 +9,7 @@
  * share a created_at.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { dayNotFound, ridePlanNotFound, type DataLayer } from "./DataLayer";
+import { dayNotFound, ridePlanInUse, ridePlanNotFound, type DataLayer } from "./DataLayer";
 
 const def = { blocks: [{ kind: "steady", minutes: 10, zone: 2 }] };
 const ex = (name: string) => ({ name, cue: "", defaultSets: 3, defaultRepLow: 8, defaultRepHigh: 12 });
@@ -80,6 +80,22 @@ export function describeRideDaysContract(label: string, open: () => DataLayer | 
       await db.deleteRidePlan(planId);
       await expect(db.setDayRidePlan(days[0].id, planId)).rejects.toThrow(ridePlanNotFound(planId).message);
       expect((await db.getWorkoutDays()).map((d) => d.ridePlanId)).toEqual([null]);
+    });
+
+    test("deleteRidePlan refuses while a live day runs the plan; a deleted day or a cleared one does not block it", async () => {
+      const db = await setup();
+      const { days, planId } = await program(db, ["Ride", "Old Ride"]);
+      await db.setDayRidePlan(days[0].id, planId);
+      await db.setDayRidePlan(days[1].id, planId);
+      await db.deleteDay(days[1].id);
+      await expect(db.deleteRidePlan(planId)).rejects.toThrow(ridePlanInUse(planId, "Ride").message);
+      expect(ridePlanInUse(planId, "Ride").message).toBe(
+        `Ride plan ${planId} is used by day "Ride"; clear it with set_day_ride_plan first`,
+      );
+      expect(await db.getRidePlan(planId)).not.toBeNull();
+      await db.setDayRidePlan(days[0].id, null);
+      await db.deleteRidePlan(planId);
+      expect(await db.getRidePlan(planId)).toBeNull();
     });
 
     test("completeRideSession completes a ride day: the program moves on with no sets logged", async () => {

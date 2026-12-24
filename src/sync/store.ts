@@ -3,6 +3,7 @@
 /// <reference path="../vite-env.d.ts" />
 /** The storage port of the sync core (AI-637) and its Supabase implementation. Test double: testing/memoryStore.ts. */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { earnsStrengthTss } from "./load.js";
 import { DEFAULT_ATHLETE_SETTINGS } from "../data/DataLayer.js";
 import {
   EXTERNAL_ACTIVITY_COLUMNS,
@@ -91,9 +92,10 @@ export interface SyncStore {
 
   upsertBodyWeights(rows: BodyWeightInput[]): Promise<void>;
   /**
-   * The sessions that earn the fixed per-session strength TSS. A ride session
-   * (ride_plan_id set, AI-898) is left out: the ride itself arrives as an
-   * external activity with its own TSS, so counting it here would count it twice.
+   * The sessions that earn the fixed per-session strength TSS
+   * (`earnsStrengthTss`, AI-898): a ride session (ride_plan_id set) with no
+   * session_sets row is left out, since the ride itself arrives as an external
+   * activity with its own TSS; one with sets logged too still counts.
    */
   listStrengthSessions(): Promise<{ id: string; performedOn: string }[]>;
   getDailyLoad(date: string): Promise<DailyTrainingLoad | null>;
@@ -356,19 +358,27 @@ export function createSupabaseSyncStore(client: SupabaseClient, ownerUserId: str
     upsertBodyWeights(rows) {
       return upsertBodyWeights(client, rows, ownerUserId);
     },
-    listStrengthSessions() {
-      return readPages(
+    async listStrengthSessions() {
+      // Pages over every session; the embed (one set at most) says whether a
+      // ride session has sets, and earnsStrengthTss filters after paging.
+      const sessions = await readPages(
         (from, to) =>
           client
             .from("sessions")
-            .select("id, performed_on")
+            .select("id, performed_on, ride_plan_id, session_sets(id)")
             .eq("user_id", ownerUserId)
-            .is("ride_plan_id", null)
+            .limit(1, { referencedTable: "session_sets" })
             .order("performed_on")
             .order("id")
             .range(from, to),
-        (r) => ({ id: r.id as string, performedOn: r.performed_on as string }),
+        (r) => ({
+          id: r.id as string,
+          performedOn: r.performed_on as string,
+          ridePlanId: (r.ride_plan_id ?? null) as string | null,
+          hasSets: ((r.session_sets as unknown[] | null) ?? []).length > 0,
+        }),
       );
+      return sessions.filter(earnsStrengthTss).map((s) => ({ id: s.id, performedOn: s.performedOn }));
     },
     async getDailyLoad(date) {
       const res = await client

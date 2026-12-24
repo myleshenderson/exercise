@@ -219,6 +219,38 @@ describe("completeRideSession", () => {
     await expect(completeRideSession(stub.client, input)).rejects.toBe(FAIL);
   });
 
+  test.each([
+    ["insert", { data: null }],
+    ["update", { data: { id: "44444444-4444-4444-8444-444444444444", ride_plan_id: null, ride_plan_version: null, completed_at: null } }],
+  ])("a unique violation on %s (a concurrent call recorded the day's ride first) returns that session", async (_op, found) => {
+    const stub = createSupabaseStub();
+    const UNIQUE = { message: 'duplicate key value violates unique constraint "sessions_one_ride_per_day_date"', code: "23505" };
+    const earlier = "2026-12-24T11:59:59.000Z";
+    stub.reply({ data: version(2) }, { data: { id: DAY } }, found, { error: UNIQUE }, { data: sessionRow({ completed_at: earlier }) });
+    expect(await completeRideSession(stub.client, input)).toMatchObject({ id: SESSION, ridePlanId: PLAN, completedAt: earlier });
+    expect(stub.queries.map((q) => [q.table, q.op])).toEqual([
+      ["ride_plan_versions", "select"],
+      ["workout_days", "select"],
+      ["sessions", "select"],
+      ["sessions", _op],
+      ["sessions", "select"],
+    ]);
+    expect(stub.filters(stub.queries[4])).toEqual([
+      ["eq", "workout_day_id", DAY],
+      ["eq", "performed_on", "2026-12-24"],
+      ["not", "ride_plan_id", "is", null],
+    ]);
+  });
+
+  test("a unique violation with no ride to read back, or a failed read-back, throws", async () => {
+    const stub = createSupabaseStub();
+    const UNIQUE = { message: "duplicate key", code: "23505" };
+    stub.reply({ data: version(2) }, { data: { id: DAY } }, { data: null }, { error: UNIQUE }, { data: null });
+    await expect(completeRideSession(stub.client, input)).rejects.toBe(UNIQUE);
+    stub.reply({ data: version(2) }, { data: { id: DAY } }, { data: null }, { error: UNIQUE }, { error: FAIL });
+    await expect(completeRideSession(stub.client, input)).rejects.toBe(FAIL);
+  });
+
   test("is the DataLayer's completeRideSession", async () => {
     const stub = createSupabaseStub();
     clientHolder.client = stub.client;
@@ -294,6 +326,9 @@ describe("RLS in 20261224165031_ride_days.sql", () => {
 
   test("pairs ride_plan_id with ride_plan_version and changes no existing row", () => {
     expect(sql).toContain("check ((ride_plan_id is null) = (ride_plan_version is null))");
+    expect(sql).toContain(
+      "create unique index sessions_one_ride_per_day_date on sessions (workout_day_id, performed_on)\n  where ride_plan_id is not null and workout_day_id is not null;",
+    );
     expect(sql).not.toMatch(/^\s*(update|delete|insert|truncate)\b/im);
     expect(sql.trimEnd().endsWith("notify pgrst, 'reload schema';")).toBe(true);
   });

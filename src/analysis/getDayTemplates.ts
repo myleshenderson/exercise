@@ -11,7 +11,10 @@ import { ascNullsLast, compareNumbers, groupByUuid, uuidKey } from "./sqlSemanti
 
 export interface GetDayTemplatesTables {
   /** Include soft-deleted days and programs; they are filtered here as the SQL does. */
-  workoutDays: readonly Pick<WorkoutDayRow, "id" | "name" | "position" | "deleted_at" | "program_id" | "program_position">[];
+  /** `ride_plan_id` (AI-898): the ride the day runs; omitted counts as null. */
+  workoutDays: readonly (Pick<WorkoutDayRow, "id" | "name" | "position" | "deleted_at" | "program_id" | "program_position"> & {
+    ride_plan_id?: string | null;
+  })[];
   programs: readonly Pick<ProgramRow, "id" | "name" | "deleted_at">[];
   workoutDayExercises: readonly Pick<WorkoutDayExerciseRow, "workout_day_id" | "exercise_id" | "position" | "target_sets">[];
   exercises: readonly Pick<
@@ -40,6 +43,8 @@ export interface GetDayTemplatesResult {
   default_sets: number | null;
   default_rep_low: number | null;
   default_rep_high: number | null;
+  /** The day's ride plan (AI-898), null for a strength day. Last, as the RPC returns it. */
+  ride_plan_id: string | null;
 }
 
 /**
@@ -48,7 +53,8 @@ export interface GetDayTemplatesResult {
  * `public.get_day_templates` as last redefined in
  * `supabase/migrations/20260906180100_day_sequencing.sql` (earlier versions:
  * `0008_full_dump_rpc.sql`, `20260906170000_workout_days_soft_delete.sql`),
- * with the completion rule of `20261224165031_ride_days.sql`.
+ * with the completion rule and `ride_plan_id` column of
+ * `20261224165031_ride_days.sql`.
  *
  * Postgres semantics reproduced:
  * - Soft-deleted days (`deleted_at` not null) are excluded. A soft-deleted
@@ -128,6 +134,7 @@ export function getDayTemplates(tables: GetDayTemplatesTables): GetDayTemplatesR
         default_sets: null,
         default_rep_low: null,
         default_rep_high: null,
+        ride_plan_id: wd.ride_plan_id ?? null,
       });
       continue;
     }
@@ -144,6 +151,7 @@ export function getDayTemplates(tables: GetDayTemplatesTables): GetDayTemplatesR
         default_sets: e?.default_sets ?? null,
         default_rep_low: e?.default_rep_low ?? null,
         default_rep_high: e?.default_rep_high ?? null,
+        ride_plan_id: wd.ride_plan_id ?? null,
       });
     }
   }
