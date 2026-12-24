@@ -18,7 +18,8 @@ export interface MemorySyncSeed {
   ftpHistory?: FtpHistoryEntry[];
   activities?: ExternalActivity[];
   streams?: ActivityStream[];
-  strengthSessions?: { id: string; performedOn: string }[];
+  /** `ridePlanId` set marks a ride session, which listStrengthSessions leaves out (AI-898). */
+  strengthSessions?: { id: string; performedOn: string; ridePlanId?: string | null }[];
   dailyLoad?: DailyTrainingLoad[];
   syncState?: SyncState[];
   credential?: StoredCredential | null;
@@ -33,7 +34,7 @@ export interface MemorySyncStore extends SyncStore {
     payloads: Map<string, unknown>;
     streams: Map<string, ActivityStream[]>;
     bodyWeights: BodyWeightInput[];
-    strengthSessions: { id: string; performedOn: string }[];
+    strengthSessions: { id: string; performedOn: string; ridePlanId?: string | null }[];
     dailyLoad: Map<string, DailyTrainingLoad>;
     syncState: Map<string, SyncState>;
     credential: StoredCredential | null;
@@ -199,7 +200,7 @@ export function createMemorySyncStore(ownerUserId: string, seed: MemorySyncSeed 
       }
     },
     async listStrengthSessions() {
-      return state.strengthSessions.map((s) => ({ ...s }));
+      return state.strengthSessions.filter((s) => s.ridePlanId == null).map((s) => ({ id: s.id, performedOn: s.performedOn }));
     },
     async getDailyLoad(date) {
       const d = state.dailyLoad.get(date);

@@ -81,6 +81,8 @@ describe("createSupabaseSyncStore (h)", () => {
     await store.getSyncState("peloton");
     await store.getCredential("peloton");
     for (const q of queries) expect(has(q, "eq", "user_id", "owner-1"), `${q.table} filters user_id`).toBe(true);
+    // Ride sessions (AI-898) earn no strength TSS: their ride is an external activity.
+    expect(has(queries[2], "is", "ride_plan_id", null)).toBe(true);
     expect(queries.map((q) => q.table)).toEqual([
       "external_activities",
       "ftp_history",

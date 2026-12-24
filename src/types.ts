@@ -21,6 +21,7 @@ export interface WorkoutDay {
   programPosition: number | null;
   programName: string | null; // null when programId is null, or when the program is soft-deleted
   isAvailable: boolean; // always true when programId is null; for a programmed day, true only for that program's current suggested day
+  ridePlanId: string | null; // AI-898: the ride this day runs; null for a strength-only day
 }
 
 export interface SetEntry {
@@ -39,6 +40,12 @@ export interface Session {
   workoutDayId: string | null;
   performedOn: string; // "YYYY-MM-DD"
   exercises: SessionExercise[];
+  // AI-898: a ride session. ridePlanId and ridePlanVersion (the immutable
+  // version ridden) are both set or both null; completedAt is when the ride
+  // finished. A session with completedAt set completes its day without sets.
+  ridePlanId: string | null;
+  ridePlanVersion: number | null;
+  completedAt: string | null;
 }
 
 // ---------------------------------------------------------------------------

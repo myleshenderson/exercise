@@ -6,7 +6,11 @@ import {
   assertProviderPayloads,
   assertRidePlanContent,
   assertRidePlanVersionNumber,
+  assertCompleteRideSessionInput,
+  dayNotFound,
   ridePlanNotFound,
+  sameRide,
+  sessionCompletesDay,
   type DataLayer,
 } from "./DataLayer";
 import type {
@@ -160,7 +164,7 @@ export function createMockDataLayer(opts?: { seed?: boolean; rides?: RideFixture
     },
     async getWorkoutDays() {
       const completed = new Set(
-        sessions.filter((s) => s.workoutDayId !== null && s.exercises.length > 0).map((s) => s.workoutDayId as string),
+        sessions.filter((s) => s.workoutDayId !== null && sessionCompletesDay(s)).map((s) => s.workoutDayId as string),
       );
       const livingProgramIds = new Set(programs.map((p) => p.id));
       const effectiveProgramIdByDay = new Map(
@@ -195,7 +199,7 @@ export function createMockDataLayer(opts?: { seed?: boolean; rides?: RideFixture
         .filter((e): e is Exercise => !!e);
     },
     async createDay(name) {
-      const day: StoredDay = { id: nextId("day"), name, position: days.length, exerciseIds: [], programId: null, programPosition: null };
+      const day: StoredDay = { id: nextId("day"), name, position: days.length, exerciseIds: [], programId: null, programPosition: null, ridePlanId: null };
       days.push(day);
       return { ...day, programName: null, isAvailable: true };
     },
@@ -284,7 +288,9 @@ export function createMockDataLayer(opts?: { seed?: boolean; rides?: RideFixture
       return findLastSetsForExercise(sessions, exerciseId, beforeDate);
     },
     async startSession(workoutDayId, date) {
-      const session: Session = { id: nextId("session"), workoutDayId, performedOn: date, exercises: [] };
+      const session: Session = {
+        id: nextId("session"), workoutDayId, performedOn: date, exercises: [], ridePlanId: null, ridePlanVersion: null, completedAt: null,
+      };
       sessions.push(session);
       return session;
     },
@@ -327,6 +333,30 @@ export function createMockDataLayer(opts?: { seed?: boolean; rides?: RideFixture
     async deleteSession(id) {
       const idx = sessions.findIndex((s) => s.id === id);
       if (idx !== -1) sessions.splice(idx, 1);
+    },
+    async setDayRidePlan(dayId, ridePlanId) {
+      // The mock drops deleted days (deleteDay), so a missing day is the only case.
+      if (ridePlanId !== null && !livePlan(ridePlanId)) throw ridePlanNotFound(ridePlanId);
+      const day = days.find((d) => d.id === dayId);
+      if (!day) throw dayNotFound(dayId);
+      day.ridePlanId = ridePlanId;
+    },
+    async completeRideSession(input) {
+      assertCompleteRideSessionInput(input);
+      const plan = livePlan(input.ridePlanId);
+      if (!plan || !plan.versions.some((v) => v.version === input.ridePlanVersion)) throw ridePlanNotFound(input.ridePlanId);
+      const { workoutDayId, date } = input;
+      if (workoutDayId !== null && !days.some((d) => d.id === workoutDayId)) throw dayNotFound(workoutDayId);
+      let session =
+        workoutDayId !== null
+          ? await db.getSessionForDayAndDate(workoutDayId, date)
+          : sessions.filter((s) => s.workoutDayId === null && s.performedOn === date && s.ridePlanId === input.ridePlanId).pop() ?? null;
+      session ??= await db.startSession(workoutDayId, date);
+      const completedAt = (sameRide(session, input) && session.completedAt) || new Date().toISOString();
+      session.ridePlanId = input.ridePlanId;
+      session.ridePlanVersion = input.ridePlanVersion;
+      session.completedAt = completedAt;
+      return structuredClone(session);
     },
 
     async listExternalActivities(f) {

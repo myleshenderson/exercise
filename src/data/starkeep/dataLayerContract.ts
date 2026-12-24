@@ -183,7 +183,7 @@ export function describeDataLayerContract(label: string, openStore: OpenStore): 
         const c = await db.createDay("C");
         expect(a).toEqual({
           id: a.id, name: "A", position: 0, exerciseIds: [],
-          programId: null, programPosition: null, programName: null, isAvailable: true,
+          programId: null, programPosition: null, programName: null, isAvailable: true, ridePlanId: null,
         });
         expect((await db.getWorkoutDays()).map((d) => d.id)).toEqual([a.id, b.id, c.id]);
         await db.deleteDay(b.id);
@@ -287,7 +287,10 @@ export function describeDataLayerContract(label: string, openStore: OpenStore): 
         const d = await db.createDay("Legs");
         const [e1, e2] = [await db.createExercise(ex("A")), await db.createExercise(ex("B"))];
         const s = await db.startSession(d.id, "2026-10-05");
-        expect(s).toEqual({ id: expect.stringMatching(UUID), workoutDayId: d.id, performedOn: "2026-10-05", exercises: [] });
+        expect(s).toEqual({
+          id: expect.stringMatching(UUID), workoutDayId: d.id, performedOn: "2026-10-05", exercises: [],
+          ridePlanId: null, ridePlanVersion: null, completedAt: null,
+        });
         await db.logExercise(s.id, e1.id, [{ setNumber: 2, weight: 60, reps: 8 }, { setNumber: 1, weight: 50, reps: 10 }]);
         await db.logExercise(s.id, e2.id, [{ setNumber: 1, weight: 20, reps: 12 }]);
         await db.logExercise(s.id, e1.id, [{ setNumber: 1, weight: 55, reps: 9 }]);

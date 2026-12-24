@@ -15,7 +15,7 @@ const METHODS: Record<keyof DataLayer, true> = {
   reorderProgramDays: true, getDayExerciseTargets: true, setDayExerciseTarget: true, getSchemeHistory: true,
   getLastSetsForExercise: true, startSession: true, getSession: true, getLastSessionForDay: true,
   getSessionForDayAndDate: true, logExercise: true, getExerciseHistory: true, listSessions: true,
-  deleteSession: true,
+  deleteSession: true, setDayRidePlan: true, completeRideSession: true,
   listExternalActivities: true, getExternalActivity: true, upsertExternalActivities: true, getActivityStreams: true,
   replaceActivityStreams: true, listBodyWeights: true, upsertBodyWeights: true, getAthleteSettings: true,
   saveAthleteSettings: true, listFtpHistory: true, addFtpHistoryEntry: true, listDailyTrainingLoad: true,

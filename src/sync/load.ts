@@ -5,7 +5,7 @@ import type { SyncStore } from "./store.js";
 
 export function loadItems(
   activities: readonly ExternalActivity[],
-  sessions: readonly { id: string; performedOn: string }[],
+  sessions: readonly { id: string; performedOn: string; ridePlanId?: string | null }[],
   settings: Pick<AthleteSettings, "strengthSessionTss">,
   defaultTimeZone: string,
 ): LoadItem[] {
@@ -23,6 +23,8 @@ export function loadItems(
     });
   }
   for (const s of sessions) {
+    // A ride session (AI-898) is not strength: its ride is an activity above.
+    if (s.ridePlanId != null) continue;
     items.push({
       id: s.id,
       startedAt: `${s.performedOn}T12:00:00.000Z`,

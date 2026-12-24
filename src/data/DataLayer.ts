@@ -47,6 +47,14 @@ export interface ExternalActivityFilter {
   limit?: number;
 }
 
+/** completeRideSession's input (AI-898). */
+export interface CompleteRideSessionInput {
+  workoutDayId: string | null;
+  ridePlanId: string;
+  ridePlanVersion: number;
+  date: string; // YYYY-MM-DD
+}
+
 /** A live (not soft-deleted) workout day as the name lookups return it. */
 export type DayLookup = Pick<WorkoutDay, "id" | "name" | "position" | "programId" | "programPosition">;
 
@@ -104,6 +112,21 @@ export interface DataLayer {
   getExerciseHistory(exerciseId: string): Promise<Session[]>;
   listSessions(): Promise<Session[]>;
   deleteSession(id: string): Promise<void>;
+
+  // Ride days (AI-898). setDayRidePlan sets (or, with null, clears) the ride a
+  // live day runs. It throws `ridePlanNotFound` when the plan is missing or
+  // deleted, and `dayNotFound` when the day is missing or deleted.
+  setDayRidePlan(dayId: string, ridePlanId: string | null): Promise<void>;
+  // Records a finished ride. Reuses the session getSessionForDayAndDate finds
+  // for that day and date (with no day: the latest day-less session on that
+  // date already holding this plan), else starts one; then sets the plan, the
+  // version ridden and completedAt. completedAt keeps its first value while
+  // the plan and version stay the same, so a second call for the same day,
+  // date and ride returns the same session unchanged.
+  // Throws `ridePlanNotFound` when that version of the plan cannot be read
+  // (missing, or the plan deleted), and `dayNotFound` when no day has that id
+  // (a soft-deleted day still records the ride, as startSession allows).
+  completeRideSession(input: CompleteRideSessionInput): Promise<Session>;
 
   // Ride analytics (AI-631). Activities never carry providerPayload on reads.
   listExternalActivities(f: ExternalActivityFilter): Promise<ExternalActivity[]>; // newest first
@@ -183,6 +206,32 @@ export class RidePlanConflictError extends Error {
 
 /** The error every backend throws for a ride plan that is missing or deleted. */
 export const ridePlanNotFound = (planId: string): Error => new Error(`Ride plan ${planId} not found`);
+
+/** The error every backend throws for a workout day that is missing or deleted (AI-898). */
+export const dayNotFound = (dayId: string): Error => new Error(`Workout day ${dayId} not found`);
+
+/** A completed session counts its day done: it has a set, or a finished ride (AI-898). */
+export const sessionCompletesDay = (s: Pick<Session, "exercises" | "completedAt">): boolean =>
+  s.exercises.length > 0 || s.completedAt !== null;
+
+/** Whether a stored session (snake_case row or Session) already records this ride and version. */
+export function sameRide(
+  s: { ride_plan_id?: unknown; ride_plan_version?: unknown; ridePlanId?: unknown; ridePlanVersion?: unknown } | null | undefined,
+  input: Pick<CompleteRideSessionInput, "ridePlanId" | "ridePlanVersion">,
+): boolean {
+  if (!s) return false;
+  const planId = s.ridePlanId ?? s.ride_plan_id;
+  const version = s.ridePlanVersion ?? s.ride_plan_version;
+  return planId === input.ridePlanId && version != null && Number(version) === input.ridePlanVersion;
+}
+
+/** completeRideSession's checks shared by every backend: a YYYY-MM-DD date and a version number. */
+export function assertCompleteRideSessionInput(input: CompleteRideSessionInput): void {
+  if (typeof input.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
+    throw new RangeError(`date must be YYYY-MM-DD, got ${JSON.stringify(input.date)}`);
+  }
+  assertRidePlanVersionNumber(input.ridePlanVersion, "ridePlanVersion");
+}
 
 /** The largest Postgres `integer`, the type of ride_plan_versions.version. */
 const MAX_PG_INTEGER = 2147483647;

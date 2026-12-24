@@ -6,7 +6,11 @@ import {
   assertProviderPayloads,
   assertRidePlanContent,
   assertRidePlanVersionNumber,
+  assertCompleteRideSessionInput,
+  dayNotFound,
   ridePlanNotFound,
+  sameRide,
+  type CompleteRideSessionInput,
   type DataLayer,
   type DayLookup,
   type ExternalActivityFilter,
@@ -75,7 +79,7 @@ export async function createDay(client: SupabaseClient, name: string): Promise<W
   if (error) throw error;
   return {
     id: data.id, name: data.name, position: data.position, exerciseIds: [],
-    programId: null, programPosition: null, programName: null, isAvailable: true,
+    programId: null, programPosition: null, programName: null, isAvailable: true, ridePlanId: null,
   };
 }
 
@@ -817,7 +821,8 @@ export async function upsertSyncState(
  * missing plan instead of sending it.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const isPlanId = (planId: string): boolean => typeof planId === "string" && UUID.test(planId);
+const isUuid = (id: string): boolean => typeof id === "string" && UUID.test(id);
+const isPlanId = isUuid;
 
 const RIDE_PLAN_VERSION_COLUMNS = "plan_id, version, name, definition, change, created_at";
 /** A version with its plan: the inner embed drops versions of a deleted plan. */
@@ -951,6 +956,89 @@ export async function deleteRidePlan(client: SupabaseClient, planId: string): Pr
   if (error) throw error;
 }
 
+/**
+ * `sessions` columns plus every set of the session, embedded. One row per
+ * session; PostgREST's `max-rows` caps top-level rows only, so the embedded
+ * sets are never truncated. `created_at` is selected for the ordering the
+ * scans share (`performed_on desc, created_at desc, id`), not returned.
+ */
+const SESSION_WITH_SETS =
+  "id, workout_day_id, performed_on, created_at, ride_plan_id, ride_plan_version, completed_at, session_sets(exercise_id, set_number, weight, reps)";
+
+// ---------------------------------------------------------------------------
+// Ride days (AI-898): supabase/migrations/20261224165031_ride_days.sql.
+// workout_days.ride_plan_id is the ride a day runs; sessions.ride_plan_id,
+// ride_plan_version and completed_at record a finished ride. RLS refuses a
+// ride_plan_id naming a plan the caller does not own; the reads below (RLS
+// scoped) answer such a plan as not found before the write is sent.
+// ---------------------------------------------------------------------------
+
+/** The session columns that are not sets, mapped. */
+function sessionFields(s: DbRow): Omit<Session, "exercises"> {
+  return {
+    id: s.id as string,
+    workoutDayId: (s.workout_day_id ?? null) as string | null,
+    performedOn: s.performed_on as string,
+    ridePlanId: (s.ride_plan_id ?? null) as string | null,
+    ridePlanVersion: s.ride_plan_version == null ? null : Number(s.ride_plan_version),
+    completedAt: (s.completed_at ?? null) as string | null,
+  };
+}
+
+/** Sets (or clears) a live day's ride plan; see DataLayer.setDayRidePlan. */
+export async function setDayRidePlan(client: SupabaseClient, dayId: string, ridePlanId: string | null): Promise<void> {
+  if (ridePlanId !== null && !(await ridePlanHead(client, ridePlanId))) throw ridePlanNotFound(ridePlanId);
+  if (!isUuid(dayId)) throw dayNotFound(dayId);
+  const { data, error } = await client
+    .from("workout_days")
+    .update({ ride_plan_id: ridePlanId })
+    .eq("id", dayId)
+    .is("deleted_at", null)
+    .select("id");
+  if (error) throw error;
+  if (!data || data.length === 0) throw dayNotFound(dayId);
+}
+
+/**
+ * Records a finished ride; see DataLayer.completeRideSession. Reads the
+ * version (RLS: the caller's own, live plan), the day, and the session to
+ * reuse, then writes one row: an update of that session, or an insert.
+ * completed_at is only stamped while it is null, so a second call leaves the
+ * first finish time (unless the session held a different ride or version).
+ */
+export async function completeRideSession(client: SupabaseClient, input: CompleteRideSessionInput): Promise<Session> {
+  assertCompleteRideSessionInput(input);
+  const { workoutDayId, ridePlanId, ridePlanVersion, date } = input;
+  if (!(await getRidePlan(client, ridePlanId, ridePlanVersion))) throw ridePlanNotFound(ridePlanId);
+  if (workoutDayId !== null) {
+    if (!isUuid(workoutDayId)) throw dayNotFound(workoutDayId);
+    const { data: day, error: dayError } = await client.from("workout_days").select("id").eq("id", workoutDayId).maybeSingle();
+    if (dayError) throw dayError;
+    if (!day) throw dayNotFound(workoutDayId);
+  }
+  let reuse = client.from("sessions").select("id, ride_plan_id, ride_plan_version, completed_at").eq("performed_on", date);
+  reuse = workoutDayId !== null ? reuse.eq("workout_day_id", workoutDayId) : reuse.is("workout_day_id", null).eq("ride_plan_id", ridePlanId);
+  const { data: existing, error: findError } = await reuse.order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (findError) throw findError;
+
+  const ride = { ride_plan_id: ridePlanId, ride_plan_version: ridePlanVersion };
+  const completedAt = (sameRide(existing, input) && (existing?.completed_at as string | null)) || new Date().toISOString();
+  const { data, error } = existing
+    ? await client
+        .from("sessions")
+        .update({ ...ride, completed_at: completedAt })
+        .eq("id", existing.id as string)
+        .select(SESSION_WITH_SETS)
+        .single()
+    : await client
+        .from("sessions")
+        .insert({ workout_day_id: workoutDayId, performed_on: date, ...ride, completed_at: completedAt })
+        .select(SESSION_WITH_SETS)
+        .single();
+  if (error) throw error;
+  return sessionsFromRows([data as DbRow])[0];
+}
+
 const toSetEntry = (row: DbRow): SetEntry => ({
   setNumber: row.set_number as number,
   weight: Number(row.weight),
@@ -980,9 +1068,7 @@ function sessionsFromRows(rows: DbRow[]): Session[] {
       byExercise.get(key)!.push(toSetEntry(row));
     }
     out.push({
-      id,
-      workoutDayId: s.workout_day_id as string | null,
-      performedOn: s.performed_on as string,
+      ...sessionFields(s),
       exercises: [...byExercise].map(([exerciseId, exSets]) => ({ exerciseId, sets: exSets })),
     });
   }
@@ -1014,21 +1100,10 @@ export function createSupabaseDataLayer(): DataLayer {
       });
     }
     return {
-      id: s.id,
-      workoutDayId: s.workout_day_id,
-      performedOn: s.performed_on,
+      ...sessionFields(s),
       exercises: Object.entries(byExercise).map(([exerciseId, exSets]) => ({ exerciseId, sets: exSets })),
     };
   }
-
-  /**
-   * `sessions` columns plus every set of the session, embedded. One row per
-   * session; PostgREST's `max-rows` caps top-level rows only, so the embedded
-   * sets are never truncated. `created_at` is selected for the ordering the
-   * scans share (`performed_on desc, created_at desc, id`), not returned.
-   */
-  const SESSION_WITH_SETS =
-    "id, workout_day_id, performed_on, created_at, session_sets(exercise_id, set_number, weight, reps)";
 
   /** Rows per getLastSetsForExercise read; a session holding more sets of the exercise takes one follow-up read. */
   const LAST_SETS_LIMIT = 200;
@@ -1050,22 +1125,23 @@ export function createSupabaseDataLayer(): DataLayer {
       const { data: programRows } = await supabase.from("programs").select("id, name").is("deleted_at", null);
       const programsById = new Map((programRows ?? []).map((p) => [p.id as string, p.name as string]));
 
-      // One row per session that has sets, paged past the PostgREST row cap; id
-      // makes the pages deterministic. The inner embed only tests that a set
-      // exists, so it carries one set id per session. A failed read marks
-      // nothing completed, as before paging.
+      // One row per session of a day, paged past the PostgREST row cap; id
+      // makes the pages deterministic. A session completes its day when it has
+      // a set or a finished ride (completed_at, AI-898): the embed only tests
+      // that a set exists, so it carries at most one set id per session. A
+      // failed read marks nothing completed, as before paging.
       const doneDayIds = await readPages(
         (from, to) =>
           supabase
             .from("sessions")
-            .select("id, workout_day_id, session_sets!inner(id)")
+            .select("id, workout_day_id, completed_at, session_sets(id)")
             .not("workout_day_id", "is", null)
             .limit(1, { referencedTable: "session_sets" })
             .order("id")
             .range(from, to),
-        (r) => r.workout_day_id as string,
-      ).catch((): string[] => []);
-      const completed = new Set(doneDayIds);
+        (r) => (r.completed_at != null || ((r.session_sets as unknown[] | null) ?? []).length > 0 ? (r.workout_day_id as string) : null),
+      ).catch((): (string | null)[] => []);
+      const completed = new Set(doneDayIds.filter((id): id is string => id !== null));
 
       const availabilityInput = rows.map((d) => ({
         id: d.id as string,
@@ -1091,6 +1167,7 @@ export function createSupabaseDataLayer(): DataLayer {
           programPosition: effective.programId ? (d.program_position as number) : null,
           programName: effective.programId ? programsById.get(effective.programId)! : null,
           isAvailable: isDayAvailable(effective, nextByProgram),
+          ridePlanId: (d.ride_plan_id ?? null) as string | null,
         });
       }
       return days;
@@ -1191,7 +1268,7 @@ export function createSupabaseDataLayer(): DataLayer {
         .select("*")
         .single();
       if (error) throw error;
-      return { id: data.id, workoutDayId: data.workout_day_id, performedOn: data.performed_on, exercises: [] };
+      return { ...sessionFields(data as DbRow), exercises: [] };
     },
     getSession: (id) => loadSession(id),
     async getLastSessionForDay(workoutDayId) {
@@ -1263,6 +1340,8 @@ export function createSupabaseDataLayer(): DataLayer {
       const { error } = await supabase.from("sessions").delete().eq("id", id);
       if (error) throw error;
     },
+    setDayRidePlan: (dayId, ridePlanId) => setDayRidePlan(supabase, dayId, ridePlanId),
+    completeRideSession: (input) => completeRideSession(supabase, input),
     listExternalActivities: (f) => listExternalActivities(supabase, f),
     getExternalActivity: (id) => getExternalActivity(supabase, id),
     upsertExternalActivities: (rows) => upsertExternalActivities(supabase, rows),

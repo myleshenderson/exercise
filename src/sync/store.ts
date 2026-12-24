@@ -90,6 +90,11 @@ export interface SyncStore {
   updateActivityDerived(activityId: string, patch: ActivityDerivedPatch): Promise<ExternalActivity>;
 
   upsertBodyWeights(rows: BodyWeightInput[]): Promise<void>;
+  /**
+   * The sessions that earn the fixed per-session strength TSS. A ride session
+   * (ride_plan_id set, AI-898) is left out: the ride itself arrives as an
+   * external activity with its own TSS, so counting it here would count it twice.
+   */
   listStrengthSessions(): Promise<{ id: string; performedOn: string }[]>;
   getDailyLoad(date: string): Promise<DailyTrainingLoad | null>;
   upsertDailyTrainingLoad(rows: DailyTrainingLoad[]): Promise<void>;
@@ -358,6 +363,7 @@ export function createSupabaseSyncStore(client: SupabaseClient, ownerUserId: str
             .from("sessions")
             .select("id, performed_on")
             .eq("user_id", ownerUserId)
+            .is("ride_plan_id", null)
             .order("performed_on")
             .order("id")
             .range(from, to),

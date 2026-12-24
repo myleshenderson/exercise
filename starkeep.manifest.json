@@ -44,6 +44,7 @@
             { "name": "position", "type": "integer", "notNull": true },
             { "name": "program_id", "type": "text" },
             { "name": "program_position", "type": "integer" },
+            { "name": "ride_plan_id", "type": "text" },
             { "name": "created_at", "type": "timestamp", "notNull": true },
             { "name": "archived_at", "type": "timestamp" }
           ],
@@ -83,7 +84,10 @@
             { "name": "id", "type": "text", "primaryKey": true, "notNull": true },
             { "name": "workout_day_id", "type": "text" },
             { "name": "performed_on", "type": "text", "notNull": true },
-            { "name": "created_at", "type": "timestamp", "notNull": true }
+            { "name": "created_at", "type": "timestamp", "notNull": true },
+            { "name": "ride_plan_id", "type": "text" },
+            { "name": "ride_plan_version", "type": "integer" },
+            { "name": "completed_at", "type": "timestamp" }
           ],
           "indexes": [
             { "columns": ["performed_on"] },

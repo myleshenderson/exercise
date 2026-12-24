@@ -180,6 +180,7 @@ function session(id: string, performedOn: string, sets: [number, number][][]): S
     id,
     workoutDayId: null,
     performedOn,
+    ridePlanId: null, ridePlanVersion: null, completedAt: null,
     exercises: sets.map((s, i) => ({ exerciseId: `ex-${i}`, sets: s.map(([weight, reps], k) => ({ setNumber: k + 1, weight, reps })) })),
   };
 }

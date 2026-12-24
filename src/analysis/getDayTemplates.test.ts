@@ -69,6 +69,22 @@ describe("getDayTemplates (20260906180100_day_sequencing.sql)", () => {
     expect(rows.map((r) => [r.workout_day_id, r.is_available])).toEqual([["dB", false]]);
   });
 
+  // 20261224165031_ride_days.sql (AI-898): a session also completes its day with completed_at set.
+  it.each([
+    ["neither sets nor completed_at", [session("s1", "2026-08-01", "dB")], [], "dB"],
+    ["sets only", [session("s1", "2026-08-01", "dB")], [set("s1", "e1", 1, 100, 5)], "dC"],
+    ["completed_at only", [{ ...session("s1", "2026-08-01", "dB"), completed_at: "2026-08-01T10:00:00+00:00" }], [], "dC"],
+    ["completed_at null", [{ ...session("s1", "2026-08-01", "dB"), completed_at: null }], [], "dB"],
+  ])("completion rule, %s", (_label, daySessions, daySets, next) => {
+    const rows = getDayTemplates({
+      ...tables,
+      workoutDays: [day("dB", "P1 Day1", 1, { program_id: "p1", program_position: 1 }), day("dC", "P1 Day2", 2, { program_id: "p1", program_position: 2 })],
+      sessions: daySessions,
+      sessionSets: daySets,
+    });
+    expect(rows.filter((r) => r.is_available).map((r) => r.workout_day_id)).toEqual([next]);
+  });
+
   it("keeps input order for days and exercises tied on position (unordered in SQL)", () => {
     const rows = getDayTemplates({
       ...tables,

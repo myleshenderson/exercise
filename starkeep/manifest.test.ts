@@ -184,6 +184,18 @@ describe("starkeep.manifest.json", () => {
     }
   });
 
+  it("declares the ride day columns (supabase/migrations/20261224165031_ride_days.sql), all nullable", () => {
+    const tables = result.manifest!.infraRequirements.appSpecificSyncable.tables;
+    const column = (table: string, name: string) => {
+      const c = tables.find((t) => t.name === table)!.columns.find((x) => x.name === name);
+      return c && [c.type, c.notNull ?? false];
+    };
+    expect(column("workout_days", "ride_plan_id")).toEqual(["text", false]);
+    expect(column("sessions", "ride_plan_id")).toEqual(["text", false]);
+    expect(column("sessions", "ride_plan_version")).toEqual(["integer", false]);
+    expect(column("sessions", "completed_at")).toEqual(["timestamp", false]);
+  });
+
   it("declares ride_plan_versions with a not-null JSON-in-text definition and no soft delete", () => {
     const table = result.manifest!.infraRequirements.appSpecificSyncable.tables.find((t) => t.name === "ride_plan_versions")!;
     expect(table.columns.map((c) => [c.name, c.type, c.notNull ?? false])).toEqual([
