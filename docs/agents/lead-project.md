@@ -113,8 +113,9 @@ into the pending issues' ACs before they dispatch.
   tests as of 2026-11-07) is CI's job.
 - `npm run build` when the Vite app changes; `npm run bundle` and `npm run
   starkeep:validate` when `starkeep/` or `starkeep.manifest.json` changes.
-- Parity rule for MCP work: `src/mcp/__fixtures__/tools-list.main.json` pins the 32-tool
-  list (25 strength + 7 ride tools since AI-654, 2026-11-11); the Starkeep handlers have
+- Parity rule for MCP work: `src/mcp/__fixtures__/tools-list.main.json` pins the 43-tool
+  list (25 strength + 7 ride analytics + 1 activity streams + 9 ride plan + `set_day_ride_plan`,
+  2026-12-24); the Starkeep handlers have
   byte-identical parity tests against the Supabase ones.
 - Durable facts go in `docs/agents/project-memory.md` (CLAUDE.md rule), one section per
   fact; no ad hoc memory files.
@@ -137,7 +138,12 @@ into the pending issues' ACs before they dispatch.
   `wt-fix102`, `wt-verify100`, `wt-verify103`, `wt-verify104`, `wt-verify105`, `wt-fix106`,
   `wt-verify106`, `wt-rebase105` and `wt-lead7` (2026-11-11), `wt-stills`, `wt-stills112`,
   `wt-verify108`, `wt-verify110`, `wt-verify112`, `wt-verify114`, `wt-fix114`, `wt-fix115`,
-  `wt-docs675`, `wt-docs676`, `wt-verify115` (2026-11-11 late).
+  `wt-docs675`, `wt-docs676`, `wt-verify115` (2026-11-11 late), `wt-fix128`, `wt-stills130`,
+  `wt-fix130`, `wt-fix132`, `wt-verify-rides`, `wt-docs` (2026-12-24).
+- Runner PRs open as ready even when the issue says draft; the lead converts migration PRs with
+  `gh pr ready <n> --undo` (#128, #132, 2026-12-24). A runner branch can be based on a main from
+  before a sibling merged and still be MERGEABLE (#135): check the real delta with
+  `git merge-tree --write-tree origin/main origin/<branch>` then `git diff origin/main <tree>`.
 - Vercel Preview deployments build without `VITE_SUPABASE_URL` / `VITE_SUPABASE_PUBLISHABLE_KEY`
   (the Preview environment lacks them, 2026-11-11), so a branch preview shows the app's
   configuration error and cannot be used for a smoke test until Myles adds the two public
@@ -188,7 +194,7 @@ into the pending issues' ACs before they dispatch.
 
 ## Start-of-session readings
 
-- The current epic's description (AI-627 ride analytics; AI-386 Starkeep is parked on
+- The current epic's description (AI-892 ride plans and timer, 2026-12-24; AI-627 ride analytics done; AI-386 Starkeep is parked on
   owner-run issues): its Decisions and Status sections are the running log. Then `gh pr list --json number,title,state,mergeable`
   and the two Linear state listings above. No metrics scripts.
 
@@ -217,7 +223,7 @@ into the pending issues' ACs before they dispatch.
 | `docs/agents/project-memory.md` | Durable, non-obvious facts for every agent (CLAUDE.md rule) |
 | `starkeep/README.md` | Starkeep server layout, table mapping, local run, bundle contract, env vars |
 | `docs/supabase-migrations.md` | How migrations reach production |
-| `src/mcp/__fixtures__/tools-list.main.json` | Pinned 32-tool MCP list both backends must match |
+| `src/mcp/__fixtures__/tools-list.main.json` | Pinned 43-tool MCP list both backends must match |
 | `.claude/skills/workout-analysis/` | Myles's superuser SQL tool; unsafe now that a second user exists |
 | Linear project exercise | Tasks, priorities, hand-off comments |
 | Linear project worktree-tools | Runner and monitor requests (Myles's) |
