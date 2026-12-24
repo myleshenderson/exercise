@@ -182,6 +182,14 @@ describe("createRidePlan", () => {
     const stub = createSupabaseStub();
     await expect(createRidePlan(stub.client, { name: "x".repeat(81), definition: def, change: "create" })).rejects.toThrow(RangeError);
     await expect(createRidePlan(stub.client, { name: "x", definition: undefined, change: "create" })).rejects.toThrow("definition");
+    await expect(createRidePlan(stub.client, { name: "x", definition: def, change: "a\u0000" })).rejects.toThrow("ride plan change holds a U+0000");
+    await expect(createRidePlan(stub.client, { name: "\uDBFF", definition: def, change: "create" })).rejects.toThrow("ride plan name holds a lone UTF-16 surrogate");
+    await expect(
+      createRidePlan(stub.client, { name: "x", definition: { blocks: [{ note: "\uDFFFz" }] }, change: "create" }),
+    ).rejects.toThrow("ride plan definition has a string value holding a lone UTF-16 surrogate");
+    await expect(
+      addRidePlanVersion(stub.client, { planId: P1, expectedVersion: 1, name: "x", definition: { ["\u0000"]: 1 }, change: "edit" }),
+    ).rejects.toThrow("ride plan definition has a key holding a U+0000");
     expect(stub.queries).toHaveLength(0);
   });
 });

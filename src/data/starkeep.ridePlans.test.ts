@@ -183,15 +183,68 @@ describe("Starkeep ride plans", () => {
     expect(fake.tables.ride_plan_versions.find((r) => r.id === `${v1.planId}:2`)).toEqual(theirs);
   });
 
-  test("a version id the sync runtime deleted (a tombstone) is not reported as a conflict", async () => {
+  test("a version id the sync runtime deleted (a tombstone) is stepped past, not reported as a conflict", async () => {
     const { db, fake } = setup();
+    const v1 = await db.createRidePlan({ name: "Zone 4", definition: def, change: "create" });
+    const rows = createRowClient(fake.transport);
+    for (const n of [2, 3]) {
+      await rows.insert("ride_plan_versions", toRidePlanVersionRow(v1.planId, n, { name: "x", definition: def, change: "edit" }, "2026-12-24T10:00:01.500Z"));
+      await rows.remove("ride_plan_versions", { id: `${v1.planId}:${n}` });
+    }
+    // The tombstoned versions are invisible, so the head is still version 1.
+    expect(await db.getRidePlan(v1.planId)).toEqual(v1);
+    const v4 = await db.addRidePlanVersion({ planId: v1.planId, expectedVersion: 1, name: "Mine", definition: def, change: "edit" });
+    expect(v4).toMatchObject({ planId: v1.planId, version: 4, name: "Mine" });
+    expect(await db.getRidePlan(v1.planId)).toEqual(v4);
+    expect((await db.listRidePlanVersions(v1.planId)).map((v) => v.version)).toEqual([4, 1]);
+    // The plan stays editable from the version actually written.
+    await expect(
+      db.addRidePlanVersion({ planId: v1.planId, expectedVersion: 4, name: "Next", definition: def, change: "edit" }),
+    ).resolves.toMatchObject({ version: 5 });
+    // expectedVersion is still the head the caller saw.
+    await expect(
+      db.addRidePlanVersion({ planId: v1.planId, expectedVersion: 1, name: "Stale", definition: def, change: "edit" }),
+    ).rejects.toMatchObject({ name: "RidePlanConflictError", currentVersion: 5 });
+  });
+
+  test("after a tombstone, a live row at the next number is a conflict", async () => {
+    const fake = createFakeTransport(TABLES);
+    const { db } = setup(fake);
     const v1 = await db.createRidePlan({ name: "Zone 4", definition: def, change: "create" });
     const rows = createRowClient(fake.transport);
     await rows.insert("ride_plan_versions", toRidePlanVersionRow(v1.planId, 2, { name: "x", definition: def, change: "edit" }, "2026-12-24T10:00:01.500Z"));
     await rows.remove("ride_plan_versions", { id: `${v1.planId}:2` });
+    // Another writer's version 3 lands right after this writer reads the head.
+    const theirs = toRidePlanVersionRow(v1.planId, 3, { name: "Theirs", definition: def, change: "edit" }, "2026-12-24T10:00:01.600Z");
+    const transport = fake.transport;
+    let injected = false;
+    const racing = setup({
+      ...fake,
+      transport: async (path, init) => {
+        if (!injected && init.method === "POST" && path.includes("ride_plan_versions")) {
+          injected = true;
+          fake.tables.ride_plan_versions.push({ ...theirs });
+        }
+        return transport(path, init);
+      },
+    });
+    await expect(
+      racing.db.addRidePlanVersion({ planId: v1.planId, expectedVersion: 1, name: "Mine", definition: def, change: "edit" }),
+    ).rejects.toMatchObject({ name: "RidePlanConflictError", currentVersion: 3, expectedVersion: 1 });
+    expect(fake.tables.ride_plan_versions.find((r) => r.id === `${v1.planId}:3`)).toEqual(theirs);
+  });
+
+  test("gives up after 50 tombstoned version ids in a row", async () => {
+    const { db, fake } = setup();
+    const v1 = await db.createRidePlan({ name: "Zone 4", definition: def, change: "create" });
+    const rows = createRowClient(fake.transport);
+    for (let n = 2; n <= 51; n++) {
+      await rows.insert("ride_plan_versions", toRidePlanVersionRow(v1.planId, n, { name: "x", definition: def, change: "edit" }, "2026-12-24T10:00:01.500Z"));
+      await rows.remove("ride_plan_versions", { id: `${v1.planId}:${n}` });
+    }
     const err = await db.addRidePlanVersion({ planId: v1.planId, expectedVersion: 1, name: "x", definition: def, change: "edit" }).catch((e: unknown) => e);
     expect(err).not.toBeInstanceOf(RidePlanConflictError);
-    expect((err as Error).message).toContain(`Ride plan ${v1.planId} version 2 was deleted`);
+    expect((err as Error).message).toContain(`versions 2 to 51 were all deleted`);
   });
 
   test("a deleted plan is archived, hidden from every read, refuses versions, and keeps its versions", async () => {
@@ -247,6 +300,13 @@ describe("Starkeep ride plans", () => {
     const { db, fake } = setup();
     await expect(db.createRidePlan({ name: "", definition: def, change: "create" })).rejects.toThrow(RangeError);
     await expect(db.createRidePlan({ name: "x", definition: null, change: "create" })).rejects.toThrow("definition is required");
+    await expect(db.createRidePlan({ name: "a\u0000", definition: def, change: "create" })).rejects.toThrow("ride plan name holds a U+0000");
+    await expect(
+      db.addRidePlanVersion({ planId: "p", expectedVersion: 1, name: "x", definition: def, change: "\uD800" }),
+    ).rejects.toThrow("ride plan change holds a lone UTF-16 surrogate");
+    await expect(
+      db.createRidePlan({ name: "x", definition: { blocks: [{ ["\uDC00"]: "ok" }] }, change: "create" }),
+    ).rejects.toThrow("ride plan definition has a key holding a lone UTF-16 surrogate");
     await expect(db.getRidePlan("p", -1)).rejects.toThrow(RangeError);
     await expect(
       db.addRidePlanVersion({ planId: "p", expectedVersion: Number.NaN, name: "x", definition: def, change: "edit" }),

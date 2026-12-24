@@ -8,7 +8,9 @@
  *   the version numbers of their versions, then the head rows by id.
  * - `unique (plan_id, version)` is the version id `<plan_id>:<version>`
  *   written with `ifAbsent`: a version that is already there is not
- *   overwritten, and the writer gets RidePlanConflictError.
+ *   overwritten, and the writer gets RidePlanConflictError. A tombstoned
+ *   version id is stepped past. Conflicts are detected only within one
+ *   local store (see addRidePlanVersion).
  * - The append-only rule: nothing here PATCHes or DELETEs a version row.
  * - No transaction: createRidePlan writes the plan, then version 1. A
  *   failure between them leaves a plan with no version, which every read
@@ -39,6 +41,9 @@ export type RidePlanMethods = Pick<
 >;
 
 const now = () => new Date().toISOString();
+
+/** How many tombstoned version ids addRidePlanVersion steps past before giving up. */
+const MAX_TOMBSTONE_SKIPS = 50;
 
 export function createRidePlans(rows: RowClient): RidePlanMethods {
   async function first<R extends Record<string, unknown>>(table: string, where: Where, order: string[] = []): Promise<R | null> {
@@ -120,18 +125,30 @@ export function createRidePlans(rows: RowClient): RidePlanMethods {
       if (!plan || !head) throw ridePlanNotFound(input.planId);
       const current = Number(head.version);
       if (current !== input.expectedVersion) throw new RidePlanConflictError(input.planId, current, input.expectedVersion);
-      const row = toRidePlanVersionRow(input.planId, input.expectedVersion + 1, input, now());
-      const { skipped } = await rows.insert(T.versions, row, { ifAbsent: true });
-      if (skipped === "deleted") {
-        // Only the sync runtime deletes rows here; retrying would hit the same tombstone.
-        throw new Error(`Ride plan ${input.planId} version ${row.version} was deleted by the sync runtime and cannot be written again`);
+      // The id is deterministic (`<plan_id>:<version>`), standing in for
+      // `unique (plan_id, version)`. That detects a conflict only within this
+      // local store: two devices that each save version n+1 offline write the
+      // same id, and when they sync the two rows collapse into one, losing one
+      // edit. Accepted (AI-894, lead decision): one row per version number is
+      // preferred over two rows with the same number. See starkeep/README.md.
+      const at = now();
+      for (let version = input.expectedVersion + 1, attempt = 0; attempt < MAX_TOMBSTONE_SKIPS; version++, attempt++) {
+        assertRidePlanVersionNumber(version);
+        const row = toRidePlanVersionRow(input.planId, version, input, at);
+        const { skipped } = await rows.insert(T.versions, row, { ifAbsent: true });
+        if (!skipped) return fromRidePlanVersionRow(row, plan);
+        if (skipped !== "deleted") {
+          // A live row: another writer stored this version between the read and the insert.
+          const latest = await headRow(input.planId).catch(() => null);
+          throw new RidePlanConflictError(input.planId, latest ? Number(latest.version) : version, input.expectedVersion);
+        }
+        // The sync runtime tombstoned this id (headRow skips it), and an
+        // ifAbsent insert never revives a tombstone: take the next number so
+        // the plan stays editable. The version returned is the one written.
       }
-      if (skipped) {
-        // Another writer stored this version between the read and the insert.
-        const latest = await headRow(input.planId).catch(() => null);
-        throw new RidePlanConflictError(input.planId, latest ? Number(latest.version) : row.version, input.expectedVersion);
-      }
-      return fromRidePlanVersionRow(row, plan);
+      throw new Error(
+        `Ride plan ${input.planId}: versions ${input.expectedVersion + 1} to ${input.expectedVersion + MAX_TOMBSTONE_SKIPS} were all deleted by the sync runtime`,
+      );
     },
 
     async deleteRidePlan(planId) {

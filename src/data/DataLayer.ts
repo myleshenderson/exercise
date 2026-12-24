@@ -199,23 +199,45 @@ export function assertRidePlanVersionNumber(version: number, what = "version"): 
   }
 }
 
+/** A lone UTF-16 surrogate: a high one not followed by a low one, or a low one not preceded by a high one. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** Why Postgres would refuse this text (U+0000, 22P05, or a lone surrogate, which is not UTF-8), or null. */
+function unstorableText(text: string): string | null {
+  if (text.includes("\u0000")) return "a U+0000 character";
+  if (LONE_SURROGATE.test(text)) return "a lone UTF-16 surrogate";
+  return null;
+}
+
 /**
  * The columns' constraints, checked up front in every backend so all three
  * refuse the same input: `name` 1 to 80 characters (`char_length` counts code
  * points), `change` a string, and a `definition` that is JSON and not null
- * (`definition jsonb not null`).
+ * (`definition jsonb not null`). No text anywhere (`name`, `change`, and every
+ * key and string value of `definition`, at any depth) may hold U+0000 or a
+ * lone surrogate: Postgres text and jsonb refuse both.
  */
 export function assertRidePlanContent(input: RidePlanCreateInput): void {
   const length = typeof input.name === "string" ? [...input.name].length : -1;
   if (length < 1 || length > 80) throw new RangeError(`ride plan name must be 1 to 80 characters, got ${JSON.stringify(input.name)}`);
   if (typeof input.change !== "string") throw new TypeError("ride plan change must be a string");
+  for (const field of ["name", "change"] as const) {
+    const why = unstorableText(input[field]);
+    if (why) throw new TypeError(`ride plan ${field} holds ${why}, which Postgres cannot store`);
+  }
   if (input.definition === null || input.definition === undefined) throw new TypeError("ride plan definition is required");
   let json: string | undefined;
-  let nul = false;
+  let bad: string | null = null;
   try {
-    // jsonb refuses text holding U+0000 (22P05), in a key or a string value.
+    // The replacer sees every key and value at every depth (after toJSON),
+    // which is exactly what is sent and stored.
     json = JSON.stringify(input.definition, (key: string, value: unknown) => {
-      if (key.includes("\u0000") || (typeof value === "string" && value.includes("\u0000"))) nul = true;
+      if (bad === null) {
+        const keyWhy = unstorableText(key);
+        const valueWhy = typeof value === "string" ? unstorableText(value) : null;
+        if (keyWhy) bad = `a key holding ${keyWhy}`;
+        else if (valueWhy) bad = `a string value holding ${valueWhy}`;
+      }
       return value;
     });
   } catch (err) {
@@ -224,7 +246,7 @@ export function assertRidePlanContent(input: RidePlanCreateInput): void {
   // JSON.stringify gives undefined for a function or symbol and "null" for NaN or
   // Infinity, which PostgREST would send as SQL null.
   if (json === undefined || json === "null") throw new TypeError("ride plan definition is not JSON");
-  if (nul) throw new TypeError("ride plan definition holds a U+0000 character, which jsonb cannot store");
+  if (bad) throw new TypeError(`ride plan definition has ${bad}, which jsonb cannot store`);
 }
 
 /** `definition` as JSON round-trips it (jsonb on Supabase, text on Starkeep), so the mock stores what they would. */

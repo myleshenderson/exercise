@@ -148,6 +148,25 @@ describe("mock ride plans", () => {
     const v1 = await db.createRidePlan({ name: "x", definition: zone4, change: "create" });
     await expect(db.createRidePlan({ name: "x", definition: { note: "a\u0000b" }, change: "create" })).rejects.toThrow("U+0000");
     await expect(db.createRidePlan({ name: "x", definition: { ["a\u0000"]: 1 }, change: "create" })).rejects.toThrow("U+0000");
+    // U+0000 and lone surrogates are refused in every text field, at any depth of definition.
+    await expect(db.createRidePlan({ name: "a\u0000", definition: zone4, change: "create" })).rejects.toThrow("ride plan name holds a U+0000");
+    await expect(db.createRidePlan({ name: "x", definition: zone4, change: "a\u0000" })).rejects.toThrow("ride plan change holds a U+0000");
+    await expect(db.createRidePlan({ name: "a\uD800", definition: zone4, change: "create" })).rejects.toThrow("ride plan name holds a lone UTF-16 surrogate");
+    await expect(db.createRidePlan({ name: "x", definition: zone4, change: "\uDC00b" })).rejects.toThrow("ride plan change holds a lone UTF-16 surrogate");
+    await expect(
+      db.createRidePlan({ name: "x", definition: { blocks: [{ notes: ["ok", "a\uD83D"] }] }, change: "create" }),
+    ).rejects.toThrow("ride plan definition has a string value holding a lone UTF-16 surrogate");
+    await expect(
+      db.createRidePlan({ name: "x", definition: { blocks: [{ ["k\uDE00"]: 1 }] }, change: "create" }),
+    ).rejects.toThrow("ride plan definition has a key holding a lone UTF-16 surrogate");
+    await expect(
+      db.createRidePlan({ name: "x", definition: { a: { b: [{ c: "x\u0000" }] } }, change: "create" }),
+    ).rejects.toThrow(TypeError);
+    await expect(
+      db.addRidePlanVersion({ planId: v1.planId, expectedVersion: 1, name: "x", definition: zone4, change: "\u0000" }),
+    ).rejects.toThrow("ride plan change holds a U+0000");
+    // A surrogate pair (an emoji) is well formed and stored.
+    await expect(db.createRidePlan({ name: "🚴", definition: { ["🚴"]: "🚴" }, change: "🚴" })).resolves.toMatchObject({ version: 1 });
     await expect(db.getRidePlan(v1.planId, 0)).rejects.toThrow(RangeError);
     // version is a Postgres integer.
     await expect(db.getRidePlan(v1.planId, 2147483648)).rejects.toThrow(RangeError);

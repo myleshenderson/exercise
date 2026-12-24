@@ -689,7 +689,14 @@ version in memory. The substitutions above apply, plus:
 - `ride_plan_versions` is append-only: nothing PATCHes or DELETEs a row.
   Its id is deterministic, standing in for `unique (plan_id, version)`, and
   each version is written with `ifAbsent`, so a second writer of the same
-  version writes nothing and gets `RidePlanConflictError`:
+  version writes nothing and gets `RidePlanConflictError`. A version id the
+  sync runtime tombstoned is skipped: the save takes the next version number.
+- Version conflicts are detected only within one local store; concurrent
+  offline edits on two devices can lose one edit when they sync. Both devices
+  write the same `<plan_id>:<version>` id, so the two rows collapse into one.
+  This is accepted (AI-894): one row per version number is preferred over two
+  rows with the same number.
+
 
 | Table | Id | Replaces Supabase |
 | --- | --- | --- |
