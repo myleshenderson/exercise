@@ -350,8 +350,10 @@ and a ride day is completed by running the ride in the app's timer.
 `get_day_templates` rows carry `ride_plan_id` and `ride_plan_name` (the head
 version's name, `"(deleted plan)"` for a deleted plan), and
 `get_workout_history` rows of a ride session carry `ride_plan_id`,
-`ride_plan_version` and `completed_at`. Both are added by `src/mcp/rideDays.ts`
-on both backends.
+`ride_plan_version` and `completed_at`; a ride-only session (no sets) is one
+entry with `session_id`, `performed_on`, `workout_day_id`, `workout_day_name`,
+`ride_plan_id`, `ride_plan_name`, `ride_plan_version` and `completed_at`, and
+no set fields (AI-904). Both are added by `src/mcp/rideDays.ts` on both backends.
 
 ## Cloud test
 

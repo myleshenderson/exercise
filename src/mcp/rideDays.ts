@@ -33,18 +33,66 @@ export interface SessionRide {
   completed_at: string | null;
 }
 
+/** The session columns every get_workout_history row starts with, plus its set number. */
+export interface HistoryRow {
+  session_id: string;
+  performed_on: string;
+  workout_day_id: string | null;
+  workout_day_name?: string | null;
+  /** null only on a session's set-less row: session_sets.set_number is not null. */
+  set_number?: number | null;
+}
+
+/** A ride-only session's get_workout_history entry (AI-904): session and ride fields, no set fields. */
+export interface RideOnlySessionEntry {
+  session_id: string;
+  performed_on: string;
+  workout_day_id: string | null;
+  workout_day_name: string | null;
+  ride_plan_id: string;
+  ride_plan_name: string;
+  ride_plan_version: number;
+  completed_at: string | null;
+}
+
 /**
- * Adds ride_plan_id, ride_plan_version and completed_at to every get_workout_history
- * row whose session is a ride (in `rides`, keyed by session id). Rows of other
- * sessions are left as they are.
+ * The ride columns of get_workout_history (AI-899, AI-904), over the RPC's rows (or
+ * Starkeep's getWorkoutHistory, which mirrors it) and the ride sessions read separately
+ * (`rides`, keyed by session id):
+ * - a ride session with sets: each of its rows gains ride_plan_id, ride_plan_version and
+ *   completed_at;
+ * - a ride-only session (its one row is the set-less one, set_number null; a row without
+ *   set_number is not taken for one): that row becomes a RideOnlySessionEntry, with
+ *   ride_plan_name as get_day_templates names plans (`listLivePlans` is called only when
+ *   there is one) and without the null set fields.
+ * Other rows, and the order, are left as they are. An exercise_name filter drops set-less
+ * rows, so a ride-only session is listed only without one.
  */
-export function withSessionRides<R extends { session_id: string }>(
+export async function withSessionRides<R extends HistoryRow>(
   rows: readonly R[],
   rides: ReadonlyMap<string, SessionRide>,
-): (R | (R & SessionRide))[] {
+  listLivePlans: () => Promise<readonly { planId: string; name: string }[]>,
+): Promise<(R | (R & SessionRide) | RideOnlySessionEntry)[]> {
   const byId = new Map([...rides].map(([id, ride]) => [id.toLowerCase(), ride] as const));
+  const rideOf = (r: R) => byId.get(r.session_id.toLowerCase());
+  const rideOnly = rows.filter((r) => r.set_number === null && rideOf(r) !== undefined);
+  const names = (await withRidePlanNames(rideOnly.map((r) => ({ ride_plan_id: rideOf(r)!.ride_plan_id })), listLivePlans)).map(
+    (n) => n.ride_plan_name!,
+  );
+  let next = 0;
   return rows.map((r) => {
-    const ride = byId.get(r.session_id.toLowerCase());
-    return ride ? { ...r, ...ride } : r;
+    const ride = rideOf(r);
+    if (!ride) return r;
+    if (r.set_number !== null) return { ...r, ...ride };
+    return {
+      session_id: r.session_id,
+      performed_on: r.performed_on,
+      workout_day_id: r.workout_day_id,
+      workout_day_name: r.workout_day_name ?? null,
+      ride_plan_id: ride.ride_plan_id,
+      ride_plan_name: names[next++]!,
+      ride_plan_version: ride.ride_plan_version,
+      completed_at: ride.completed_at,
+    };
   });
 }
