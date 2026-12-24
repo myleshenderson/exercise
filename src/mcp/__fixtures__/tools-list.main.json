@@ -724,6 +724,46 @@
       "execution": {
         "taskSupport": "forbidden"
       }
+    },
+    {
+      "name": "get_activity_streams",
+      "title": "Get activity streams",
+      "description": "The time-series streams of one activity, targeted by id (from list_activities), for analysing it block by block (interval power, recovery, heart-rate drift, cadence), for the authenticated user. Stream names and units: time (s from the activity start; the start of each sample's bucket), watts (W), heart_rate (bpm), cadence (rpm), speed (m/s), distance (m, cumulative), altitude (m) and resistance (%); unknown names are ignored, and a stream the activity has not stored is left out of streams and units. Stored streams are one value per second; with resolution the window is cut into buckets of ceil(window / resolution) whole seconds (the last may be shorter), so at most resolution samples come back per stream and possibly fewer. Each value is the mean of its bucket's recorded seconds, to one decimal, not a point sample, except distance, which is the value at its bucket's first recorded second (so it lines up with time) rather than a mean. A missing second (e.g. a heart-rate dropout), or a bucket with none recorded, is null, never 0. At most 2,000 samples per stream: a longer window, at full resolution or a resolution above 2,000, is downsampled as if resolution were 2,000; sample_count and interval_s report what was returned. Only the activity's own recording is returned, never a paired recording's streams; paired_activity_id names the partner (or is null), whose streams take a second call.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "activity_id": {
+            "type": "string"
+          },
+          "streams": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Streams to return, any of: time, watts, heart_rate, cadence, speed, distance, altitude, resistance."
+          },
+          "resolution": {
+            "description": "Target and upper bound on samples per stream, an integer of at least 1: the window is cut into buckets of ceil(window / resolution) whole seconds, which can yield fewer samples (e.g. a 100 s window at resolution 60 gives interval_s 2 and 50 samples); sample_count and interval_s report what was returned. Omit for one per second, up to the 2,000-sample cap.",
+            "type": "number"
+          },
+          "start_s": {
+            "description": "Start of the window in whole seconds from the activity start (default 0).",
+            "type": "number"
+          },
+          "end_s": {
+            "description": "End of the window in whole seconds from the activity start (default the end of the longest stream).",
+            "type": "number"
+          }
+        },
+        "required": [
+          "activity_id",
+          "streams"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
     }
   ]
 }

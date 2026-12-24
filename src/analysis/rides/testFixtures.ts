@@ -6,6 +6,7 @@
  */
 import { createMockDataLayer } from "../../data/mock.js";
 import { buildRideFixtures, RIDE_FIXTURE_IDS, type RideFixtures } from "../../rides/testing/fixtures.js";
+import type { ActivityStream } from "../../types.js";
 import type { RideReads } from "./reads.js";
 
 /** A pinned instant: Wednesday 2026-11-11, 18:00 UTC. */
@@ -73,3 +74,19 @@ export const EMPTY_READS: RideReads = {
   listDailyTrainingLoad: async () => [],
   listSyncState: async () => [],
 };
+
+/**
+ * A `buildUuidRideFixtures` edit (AI-889) that gives fixture activity `fixtureId` exactly
+ * `streams` (by channel), replacing any it had: hand-made timelines for `get_activity_streams`.
+ */
+export function withStreams(
+  fixtureId: string,
+  streams: ReadonlyArray<Omit<ActivityStream, "activityId">>,
+): (f: RideFixtures) => void {
+  return (f) => {
+    f.streams = [
+      ...f.streams.filter((s) => s.activityId !== fixtureId),
+      ...streams.map((s) => ({ ...s, activityId: fixtureId })),
+    ];
+  };
+}
