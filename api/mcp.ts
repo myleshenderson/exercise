@@ -4,7 +4,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { requiredEnv } from "./_env.js";
-import { resolveIdentity, type IdentityResult } from "./mcp-auth.js";
+import { checkBearer, resolveIdentity, type IdentityResult } from "./mcp-auth.js";
+import { mcpResourceUrl, protectedResourceMetadataUrl, requestOrigin } from "./_oauth.js";
 import {
   createDay,
   updateDayName,
@@ -565,8 +566,8 @@ function createMcpServer(bearerToken: string | undefined): McpServer {
   const server = new McpServer({ name: "exercise-mcp", version: "0.1.0" });
 
   // Resolved lazily, on the first tool call, rather than eagerly for every request:
-  // initialize and tools/list never need a user identity (and shouldn't need Supabase
-  // env configured to succeed), and resolving one rotates the caller's stored
+  // initialize and tools/list never need a user identity (the handler's checkBearer
+  // has already confirmed the token exists), and resolving one rotates the caller's stored
   // refresh_token — so doing it eagerly would burn a rotation for requests that never
   // needed one. Memoized so that if a single invocation calls more than one tool (e.g.
   // a batched JSON-RPC request), they share one resolution instead of each rotating
@@ -604,10 +605,33 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
     return;
   }
 
+  // Every request needs a valid token, initialize and tools/list included
+  // (AI-890): a 401 with a resource_metadata pointer is what makes claude.ai
+  // and other MCP clients start OAuth, and Claude ignores WWW-Authenticate on
+  // anything but a 401. Answered here, before the MCP SDK runs.
+  const bearerToken = extractBearerToken(req);
+  const origin = requestOrigin(req.headers);
+  const check = await checkBearer(
+    bearerToken,
+    mcpResourceUrl(origin),
+    createClient(requiredEnv("SUPABASE_URL"), requiredEnv("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } }),
+  );
+  if (!check.ok) {
+    res.statusCode = check.status;
+    res.setHeader("Content-Type", "application/json");
+    if (check.status === 401) {
+      const params = [`resource_metadata="${protectedResourceMetadataUrl(origin)}"`];
+      if (check.error) params.push(`error="${check.error}"`, `error_description="${check.description}"`);
+      res.setHeader("WWW-Authenticate", `Bearer ${params.join(", ")}`);
+    }
+    res.end(JSON.stringify({ error: check.status === 401 ? (check.error ?? "unauthorized") : "temporarily_unavailable", error_description: check.description }));
+    return;
+  }
+
   // Stateless per the SDK's serverless pattern: a fresh server + transport
   // per invocation, since Vercel gives no guarantee of process reuse between
   // requests and a stateless transport can't be reused across requests anyway.
-  const server = createMcpServer(extractBearerToken(req));
+  const server = createMcpServer(bearerToken);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     // Return the JSON-RPC response directly instead of opening an SSE

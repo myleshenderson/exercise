@@ -7,6 +7,7 @@ import ManageDays from "./screens/ManageDays";
 import History from "./screens/History";
 import LoggedWorkouts from "./screens/LoggedWorkouts";
 import MCPLogin from "./screens/MCPLogin";
+import OAuthAuthorize from "./screens/OAuthAuthorize";
 import ActivitiesFeed from "./rides/screens/ActivitiesFeed";
 import ActivityDetail from "./rides/screens/ActivityDetail";
 import MyStats from "./rides/screens/MyStats";
@@ -17,6 +18,7 @@ import Settings from "./rides/screens/Settings";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import Login from "./auth/Login";
 import { isStarkeepBackend, routerBasename } from "./auth/backend";
+import { isOAuthAuthorizePath, takePendingAuthorize } from "./auth/oauthPending";
 import { ensureSeeded } from "./data/ensureSeeded";
 import { db } from "./data";
 
@@ -77,8 +79,23 @@ function Gate() {
     }
   }, [session]);
 
+  // MCP OAuth (AI-890): a magic link lands on the app root, so resume an
+  // authorize request that sign-in saved (src/auth/oauthPending.ts).
+  const onAuthorize = isOAuthAuthorizePath(window.location.pathname);
+  const [resuming, setResuming] = useState(false);
+  useEffect(() => {
+    if (!session || onAuthorize) return;
+    const pending = takePendingAuthorize();
+    if (pending) {
+      setResuming(true);
+      window.location.replace(pending);
+    }
+  }, [session, onAuthorize]);
+
   if (loading) return <div className="p-4">Loading…</div>;
   if (!session) return <Login />;
+  if (onAuthorize) return <OAuthAuthorize />;
+  if (resuming) return <div className="p-4">Loading…</div>;
   if (seedError) return <div className="p-4">Couldn't finish setting up — please reload.</div>;
   if (!seeded) return <div className="p-4">Setting up…</div>;
   return <Shell />;

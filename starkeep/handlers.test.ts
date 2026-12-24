@@ -77,6 +77,8 @@ vi.mock("./serverTransport.js", async (importOriginal) => {
 
 // The Supabase side: identity is not under test, the database is a fake.
 vi.mock("../api/mcp-auth.js", () => ({
+  // api/mcp.ts's HTTP-level token gate (AI-890) passes; identity is fixed below.
+  checkBearer: async () => ({ ok: true }),
   resolveIdentity: async () => ({ ok: true, userId: "user-a", accessToken: "access-a" }),
 }));
 vi.mock("@supabase/supabase-js", () => ({ createClient: () => sb.client }));

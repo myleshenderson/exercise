@@ -24,6 +24,48 @@ interface SessionRow {
   refresh_token: string;
 }
 
+export type BearerCheck =
+  | { ok: true }
+  | { ok: false; status: 401; error?: "invalid_token"; description: string }
+  | { ok: false; status: 503; description: string };
+
+/**
+ * The HTTP-level gate api/mcp.ts applies to every request before the MCP SDK
+ * runs (AI-890): a missing, unknown, revoked or expired token, or an OAuth
+ * access token issued for another resource, gets a 401 so the client starts
+ * (or refreshes) OAuth. A plain lookup, no Supabase refresh: resolveIdentity
+ * still rotates the stored refresh token lazily, on the first tool call.
+ *
+ * /mcp-login tokens have no access_expires_at or resource and pass as before.
+ */
+export async function checkBearer(
+  bearerToken: string | undefined,
+  resourceUrl: string,
+  client: Pick<SupabaseClient, "from">,
+): Promise<BearerCheck> {
+  if (!bearerToken) {
+    return { ok: false, status: 401, description: "Missing bearer token. Connect with OAuth, or create a token at /mcp-login." };
+  }
+  const { data, error } = await client
+    .from("mcp_sessions")
+    .select("id, resource, access_expires_at")
+    .eq("token", sha256Hex(bearerToken))
+    .maybeSingle();
+  if (error) {
+    console.error("mcp_sessions lookup failed", error);
+    return { ok: false, status: 503, description: "Could not verify your session right now. Please try again." };
+  }
+  const row = data as { id: string; resource?: string | null; access_expires_at?: string | null } | null;
+  if (!row) return { ok: false, status: 401, error: "invalid_token", description: "The token is invalid or was revoked." };
+  if (row.access_expires_at && Date.parse(row.access_expires_at) <= Date.now()) {
+    return { ok: false, status: 401, error: "invalid_token", description: "The access token has expired." };
+  }
+  if (row.resource && row.resource !== resourceUrl) {
+    return { ok: false, status: 401, error: "invalid_token", description: "The access token was issued for another resource." };
+  }
+  return { ok: true };
+}
+
 const REMINT_HINT = "Please re-mint a token from /mcp-login.";
 const SESSION_EXPIRED: IdentityResult = { ok: false, error: `Your MCP session has expired. ${REMINT_HINT}` };
 

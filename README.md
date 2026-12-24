@@ -4,7 +4,7 @@ A mobile-first web app (PWA) for logging weightlifting workouts. You build
 programs out of day templates, give each exercise on a day its own
 progressive set scheme, then log sessions set by set. The app shows your
 history per exercise and a summary after each session. It also runs an MCP
-server with 32 tools, so an AI client such as Claude can read your training
+server with 33 tools, so an AI client such as Claude can read your training
 data and rides and edit your plan.
 
 <img src="docs/images/home.png" alt="Home screen with today's planned workout" width="320">
@@ -71,12 +71,22 @@ this command for Claude Code, filled in:
 claude mcp add --transport http exercise-mcp <endpoint> --header "Authorization: Bearer <token>"
 ```
 
-On Vercel the endpoint is `https://<your-domain>/api/mcp`. Custom connectors
-on claude.ai take the same `Authorization` header.
+On Vercel the endpoint is `https://<your-domain>/api/mcp`.
+
+On Vercel, claude.ai (web, Desktop and mobile) connects with OAuth instead of
+a token: add a custom connector with the endpoint URL exactly as above and
+leave the client ID and secret empty. Claude registers itself, sends you to
+the app to sign in and allow it, and refreshes its access token on its own.
+The connection shows up on the MCP screen with your tokens, and revoking it
+there disconnects Claude. The server follows the MCP authorization spec
+(2026-07-28): protected resource metadata, authorization code with PKCE (S256),
+dynamic client registration (redirects to `https://claude.ai/api/mcp/auth_callback`
+and loopback addresses only) and rotating refresh tokens; see `api/_oauth.ts`.
+The Starkeep deployments authenticate through the platform instead.
 
 <img src="docs/images/mcp.png" alt="MCP screen for creating a connector token" width="320">
 
-The 32 tools (the authoritative list is
+The 33 tools (the authoritative list is
 [`src/mcp/__fixtures__/tools-list.main.json`](src/mcp/__fixtures__/tools-list.main.json)):
 
 | Kind | Tools |
