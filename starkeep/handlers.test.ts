@@ -2,7 +2,7 @@
 // api/mcp.ts reaches src/data/supabaseClient.ts, which reads import.meta.env.
 /// <reference types="vite/client" />
 /**
- * All 32 MCP tools under Starkeep (AI-604), called in-process through the
+ * All 33 MCP tools under Starkeep (AI-604), called in-process through the
  * Hono app's `POST /mcp`.
  *
  * Real: the Hono app, the local `verifyDelegation` check,
@@ -20,7 +20,7 @@
  * returns for the scenario, written out by hand below (not computed by the
  * analysis functions under test).
  *
- * The seven ride tools (AI-654) run on the ride fixtures
+ * The ride tools (AI-654, AI-889) run on the ride fixtures
  * (`src/analysis/rides/testFixtures.ts`), written to Starkeep through the
  * Starkeep DataLayer (AI-825) and copied, in Supabase column form, from the
  * resulting rows into the fake Supabase, so both backends hold the same ids.
@@ -519,7 +519,7 @@ function toolCall(name: string, args?: Record<string, unknown>) {
   return JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, ...(args ? { arguments: args } : {}) } });
 }
 
-/** Every tool called through the Starkeep app in this file; the last test checks all 32. */
+/** Every tool called through the Starkeep app in this file; the last test checks all 33. */
 const called = new Set<string>();
 
 /** Calls a tool locally, or in the cloud as the holder of `token`. */
@@ -773,6 +773,12 @@ describe("ride analytics tools (AI-654): same text over the ride fixtures", () =
     const r = await parity("get_activity", { activity_id: id });
     expect(r.isError).toBe(true);
     expect(text(r)).toBe(`get_activity failed: expected a UUID for activity_id, got "${id}".`);
+  });
+
+  it("get_activity_streams: unknown id is 'Activity not found' on both", async () => {
+    const r = await parity("get_activity_streams", { activity_id: MISSING, streams: ["watts"] });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toBe("Activity not found");
   });
 
   it("activity_stats", async () => {
@@ -1190,14 +1196,14 @@ describe("cloud mode", () => {
 
 // Runs last (vitest runs a file's tests in order): every tool was exercised.
 describe("coverage", () => {
-  it("every one of the 32 tools in tools/list was called through the Starkeep app above", async () => {
+  it("every one of the 33 tools in tools/list was called through the Starkeep app above", async () => {
     const res = await app.request("/mcp", {
       method: "POST",
       headers: mcpHeaders(),
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
     const names = ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
-    expect(names).toHaveLength(32);
+    expect(names).toHaveLength(33);
     expect(names.filter((n) => !called.has(n))).toEqual([]);
   });
 });

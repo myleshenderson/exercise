@@ -1,15 +1,16 @@
 /**
- * The seven ride analytics MCP tools (AI-654), shared by both backends: the Supabase server
- * (`api/mcp.ts`) supplies reads over a client scoped to the caller's token, Starkeep
- * (`starkeep/handlers.ts`) its request's DataLayer. Same code, so the same rows give the same
- * text on both. Every number comes from `src/metrics`; nothing here imports `api/`, `src/data/`
- * or Supabase.
+ * The ride analytics MCP tools (seven from AI-654, `get_activity_streams` from AI-889), shared
+ * by both backends: the Supabase server (`api/mcp.ts`) supplies reads over a client scoped to
+ * the caller's token, Starkeep (`starkeep/handlers.ts`) its request's DataLayer. Same code, so
+ * the same rows give the same text on both. Every number comes from `src/metrics`; nothing here
+ * imports `api/`, `src/data/` or Supabase.
  *
  * Output conventions: JSON through `toolResult`; metric fields carry a unit suffix and an
  * imperial twin (`distance_m`/`distance_mi`, `elevation_gain_m`/`elevation_gain_ft`,
  * `weight_kg`/`weight_lb`); values computed here are rounded to one decimal, stored values and
  * ISO timestamps are passed through as stored. An account with nothing stored gets empty arrays
- * and nulls, never an error (only `get_activity` reports "Activity not found").
+ * and nulls, never an error (only `get_activity` and `get_activity_streams` report "Activity not
+ * found").
  *
  * "Today" is the day in the athlete's time zone (`defaultTimeZone`, the zone sync files
  * `daily_training_load` in). An activity's own day is its local day in its stored time zone, else
@@ -66,6 +67,7 @@ export const RIDE_TOOL_NAMES = [
   "power_curve",
   "weight_history",
   "sync_status",
+  "get_activity_streams",
 ] as const;
 
 export type RideToolName = (typeof RIDE_TOOL_NAMES)[number];
@@ -200,6 +202,62 @@ function hrZones(hr: ActivityStream["values"] | null, settings: AthleteSettings)
         : null;
   if (!basis || !hr) return { basis: null, zones: null };
   return { basis: basis.name, zones: zoneRows(basis.table, zoneSeconds(hr, basis.threshold, basis.table)) };
+}
+
+// ---------------------------------------------------------------------------
+// get_activity_streams
+
+/**
+ * The stream names `get_activity_streams` takes (Strava's), the stored channel each reads, and
+ * its unit. `time` is not stored: it is the timeline itself. `lat`, `lng` and `temperature` are
+ * not exposed.
+ */
+const STREAMS = {
+  time: { channel: null, unit: "s" },
+  watts: { channel: "power", unit: "W" },
+  heart_rate: { channel: "heart_rate", unit: "bpm" },
+  cadence: { channel: "cadence", unit: "rpm" },
+  speed: { channel: "speed", unit: "m/s" },
+  distance: { channel: "distance", unit: "m" },
+  altitude: { channel: "altitude", unit: "m" },
+  resistance: { channel: "resistance", unit: "%" },
+} as const satisfies Record<string, { channel: ActivityStream["channel"] | null; unit: string }>;
+
+type StreamName = keyof typeof STREAMS;
+const STREAM_NAMES = Object.keys(STREAMS) as StreamName[];
+
+/** At most this many samples per stream; a longer window is downsampled to it. */
+const MAX_STREAM_SAMPLES = 2000;
+
+function minInt(tool: string, param: string, value: number | undefined, min: number): number | undefined {
+  if (value === undefined) return undefined;
+  if (!Number.isInteger(value) || value < min) {
+    throw new InputError(`${tool} failed: ${param} must be an integer of at least ${min}, got ${value}.`);
+  }
+  return value;
+}
+
+/**
+ * One stored stream on the activity's timeline, from second `from` to `to` (exclusive) in
+ * buckets of `width` seconds (the last may be shorter): each bucket's mean of its non-null
+ * seconds to one decimal, `null` when it has none. Seconds outside the stored values are null.
+ */
+function bucketMeans(stream: ActivityStream, from: number, to: number, width: number): (number | null)[] {
+  const out: (number | null)[] = [];
+  for (let t0 = from; t0 < to; t0 += width) {
+    const t1 = Math.min(t0 + width, to);
+    let sum = 0;
+    let n = 0;
+    for (let t = t0; t < t1; t++) {
+      const v = stream.values[t - stream.startOffsetS];
+      if (typeof v === "number" && Number.isFinite(v)) {
+        sum += v;
+        n++;
+      }
+    }
+    out.push(n === 0 ? null : r1(sum / n));
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -547,6 +605,65 @@ export function createRideToolHandlers(withReads: WithRideReads, opts: RideToolO
         ftp_source: ftp.source,
         w_per_kg: r1(wkg),
         w_per_kg_band: wPerKgBand(wkg),
+      });
+    }),
+
+    get_activity_streams: tool("get_activity_streams", async (reads, input) => {
+      const name = "get_activity_streams";
+      const invalid = invalidIdError(name, "activity_id", input.activity_id);
+      if (invalid) return invalid;
+      const requested = STREAM_NAMES.filter((n) => input.streams.includes(n));
+      if (requested.length === 0) {
+        throw new InputError(`${name} failed: streams must name at least one of ${STREAM_NAMES.join(", ")}.`);
+      }
+      const resolution = minInt(name, "resolution", input.resolution, 1);
+      const startS = minInt(name, "start_s", input.start_s, 0) ?? 0;
+      const endS = minInt(name, "end_s", input.end_s, 0);
+      if (endS !== undefined && startS >= endS) {
+        throw new InputError(`${name} failed: start_s must be less than end_s, got ${startS} and ${endS}.`);
+      }
+
+      const activity = await reads.getExternalActivity(input.activity_id);
+      if (!activity) return toolError("Activity not found");
+      // Only this activity's own streams, as its page charts them: a partner's are not merged.
+      const stored = await reads.getActivityStreams(activity.id);
+      const channelOf = (n: StreamName) => STREAMS[n].channel;
+      const exposed = STREAM_NAMES.filter((n) => channelOf(n) !== null)
+        .map((n) => ({ name: n, stream: stored.find((s) => s.channel === channelOf(n)) }))
+        .filter((x): x is { name: StreamName; stream: ActivityStream } => x.stream !== undefined);
+      const returned = exposed.filter((x) => requested.includes(x.name));
+
+      // The timeline runs to the end of the longest returned stream (of every exposed one when
+      // only time is asked for); end_s and start_s clip it.
+      const basis = returned.length > 0 ? returned : exposed;
+      const timelineEnd = Math.max(0, ...basis.map((x) => x.stream.startOffsetS + x.stream.values.length));
+      const to = Math.min(endS ?? timelineEnd, timelineEnd);
+      const windowS = Math.max(0, to - startS);
+      const target = Math.min(resolution ?? Infinity, MAX_STREAM_SAMPLES);
+      const intervalS = Math.max(1, Math.ceil(windowS / target));
+      const sampleCount = Math.ceil(windowS / intervalS);
+
+      const streams: Record<string, (number | null)[]> = {};
+      const units: Record<string, string> = {};
+      for (const n of requested) {
+        if (n === "time") {
+          if (basis.length === 0) continue;
+          streams.time = Array.from({ length: sampleCount }, (_, i) => startS + i * intervalS);
+        } else {
+          const x = returned.find((r) => r.name === n);
+          if (!x) continue;
+          streams[n] = bucketMeans(x.stream, startS, to, intervalS);
+        }
+        units[n] = STREAMS[n].unit;
+      }
+
+      return toolResult({
+        activity_id: activity.id,
+        paired_activity_id: activity.pairedActivityId,
+        sample_count: sampleCount,
+        interval_s: intervalS,
+        streams,
+        units,
       });
     }),
 

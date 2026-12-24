@@ -527,6 +527,7 @@ describe("api/mcp handler", () => {
       "delete_exercise",
       "delete_program",
       "get_activity",
+      "get_activity_streams",
       "get_day_templates",
       "get_workout_history",
       "list_activities",
@@ -579,6 +580,7 @@ describe("api/mcp handler", () => {
       "delete_exercise",
       "delete_program",
       "get_activity",
+      "get_activity_streams",
       "get_day_templates",
       "get_workout_history",
       "list_activities",
@@ -2003,6 +2005,7 @@ describe("api/mcp handler", () => {
       power_curve: {},
       weight_history: {},
       sync_status: {},
+      get_activity_streams: { streams: ["time", "watts", "heart_rate", "altitude"], resolution: 120 },
     };
 
     beforeEach(() => {
@@ -2013,7 +2016,7 @@ describe("api/mcp handler", () => {
       vi.useRealTimers();
     });
 
-    it("answers all seven tools from the caller's own rows, as the shared handlers do over the same fixtures", async () => {
+    it("answers all eight ride tools from the caller's own rows, as the shared handlers do over the same fixtures", async () => {
       const a = buildUuidRideFixtures(FIXTURE_NOW);
       seedRides("user-a", a.fixtures);
       const expected = createRideToolHandlers((run) => run(fixtureReads(a.fixtures)), {
@@ -2023,7 +2026,7 @@ describe("api/mcp handler", () => {
       const client = await connectAs("token-a");
 
       for (const name of RIDE_TOOL_NAMES) {
-        const args = name === "get_activity" ? { activity_id: a.ids.outdoor } : ARGS[name];
+        const args = name === "get_activity" || name === "get_activity_streams" ? { ...ARGS[name], activity_id: a.ids.outdoor } : ARGS[name];
         const result = await client.callTool({ name, arguments: args });
         expect(result.isError, name).toBeFalsy();
         // eslint-disable-next-line @typescript-eslint/no-explicit-any

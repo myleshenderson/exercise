@@ -40,11 +40,13 @@ const EXPECTED_TOOL_NAMES = [
   "power_curve",
   "weight_history",
   "sync_status",
+  "get_activity_streams",
 ] as const;
 
 // tools/list exactly as api/mcp.ts on main (96f3b39) returned it, captured once
 // before the AI-589 extraction, then regenerated from tools/list when AI-654
-// appended the seven ride tools (the first 25 entries are unchanged). Any drift in
+// appended the seven ride tools (the first 25 entries are unchanged), and again when
+// AI-889 appended get_activity_streams (the first 32 are unchanged). Any drift in
 // a name, title, description, schema or order fails the comparison below.
 const MAIN_TOOLS_LIST: unknown = JSON.parse(mainToolsListJson);
 
@@ -70,7 +72,7 @@ async function connect(handlers: McpToolHandlers): Promise<Client> {
 }
 
 describe("registerTools", () => {
-  it("registers exactly the 32 tools, in the order main registers them", async () => {
+  it("registers exactly the 33 tools, in the order main registers them", async () => {
     const server = new McpServer({ name: "exercise-mcp", version: "0.1.0" });
     const registerTool = vi.spyOn(server, "registerTool");
     registerTools(server, stubHandlers());
