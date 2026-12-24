@@ -1,7 +1,14 @@
 import { render, screen } from "@testing-library/react";
 import { flatten, type RidePlanDefinition } from "../../ridePlans";
 import { INK } from "../charts/palette";
-import { PLAN_ZONE_COLORS, ZoneProfileStrip } from "./ZoneProfileStrip";
+import {
+  PLAN_NEUTRAL_BG,
+  PLAN_NEUTRAL_TEXT,
+  PLAN_ZONE_COLORS,
+  ZoneProfileStrip,
+  planZoneColor,
+  planZoneTextColor,
+} from "./ZoneProfileStrip";
 
 const DEF: RidePlanDefinition = {
   format: 1,
@@ -32,4 +39,26 @@ test("progress draws a marker at that share of the width", () => {
 
 test("seven zone colours, distinct", () => {
   expect(new Set(PLAN_ZONE_COLORS).size).toBe(7);
+});
+
+/** WCAG 2 relative luminance of a #rrggbb colour. */
+const luminance = (hex: string) => {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a: string, b: string) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+test.each([1, 2, 3, 4, 5, 6, 7] as const)("Z%i timer text reaches WCAG 4.5:1 on its background", (zone) => {
+  expect(contrast(planZoneColor(zone), planZoneTextColor(zone))).toBeGreaterThanOrEqual(4.5);
+});
+
+test("neutral timer text reaches WCAG 4.5:1, and neutral is clearly not Z1 grey", () => {
+  expect(contrast(PLAN_NEUTRAL_BG, PLAN_NEUTRAL_TEXT)).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(PLAN_NEUTRAL_BG, planZoneColor(1))).toBeGreaterThan(2);
 });

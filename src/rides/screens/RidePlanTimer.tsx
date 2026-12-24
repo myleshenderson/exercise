@@ -4,8 +4,7 @@ import { DAY_MS } from "../../metrics/dates";
 import type { Step } from "../../ridePlans";
 import { IDLE, formatClock, readSavedTimer, saveTimer, start as clockStart, useRideTimer, useWakeLock } from "../../ridePlans/timer";
 import type { RidePlanVersion } from "../../types";
-import { INK } from "../charts/palette";
-import { ZoneProfileStrip, planZoneColor, stepZone } from "../components";
+import { PLAN_NEUTRAL_BG, PLAN_NEUTRAL_TEXT, ZoneProfileStrip, planZoneColor, planZoneTextColor, stepZone } from "../components";
 import { cadenceText, parsePlan, targetText, zoneText } from "../components/ridePlanText";
 import { useRideDb } from "../RideDb";
 import { eftpOf, ftpInUse } from "../settings/ftp";
@@ -95,13 +94,11 @@ function Page({ title, ready, children }: { title?: string; ready?: boolean; chi
   );
 }
 
-const NEUTRAL_BG = INK.grid;
-
 /** Background and text colours for the current step: its zone colour, or neutral with no power target. */
 function stepColors(step: Step | null, finished: boolean): CSSProperties {
   const zone = step && !finished ? stepZone(step) : null;
-  if (zone === null) return { backgroundColor: NEUTRAL_BG, color: INK.primary };
-  return { backgroundColor: planZoneColor(zone), color: zone <= 2 ? INK.primary : "#ffffff" };
+  if (zone === null) return { backgroundColor: PLAN_NEUTRAL_BG, color: PLAN_NEUTRAL_TEXT };
+  return { backgroundColor: planZoneColor(zone), color: planZoneTextColor(zone) };
 }
 
 const buttonClass =
