@@ -38,12 +38,14 @@ import {
   createRidePlan,
   addRidePlanVersion,
   deleteRidePlan,
+  setDayRidePlan,
 } from "../src/data/supabase.js";
 import { createRidePlanToolHandlers, type RidePlanPort } from "../src/analysis/ridePlans/index.js";
 import { createRideToolHandlers, ftpInUseReader, type RideReads, type RideToolOptions } from "../src/analysis/rides/index.js";
 import { DEFAULT_ATHLETE_TIMEZONE } from "../src/metrics/dates.js";
 import { withDefaultToolArguments } from "../src/mcp/defaults.js";
 import { registerTools, type McpToolHandlers } from "../src/mcp/handlers.js";
+import { withRidePlanNames, withSessionRides, type SessionRide } from "../src/mcp/rideDays.js";
 import {
   catchToolError,
   invalidIdError,
@@ -158,6 +160,34 @@ function ridePlanPort(client: SupabaseClient, opts: RideToolOptions): RidePlanPo
   };
 }
 
+// The ride columns (AI-898/AI-899) of every ride session performed in [startDate, endDate]
+// (either bound optional), by session id, for get_workout_history: its RPC predates them.
+// Paged until an empty page, as readPages does, so a max-rows cap below the page size
+// still reads every row.
+async function rideSessions(
+  client: SupabaseClient,
+  startDate: string | undefined,
+  endDate: string | undefined,
+): Promise<Map<string, SessionRide>> {
+  const PAGE = 1000;
+  const rides = new Map<string, SessionRide>();
+  for (let from = 0; ; from += PAGE) {
+    let query = client
+      .from("sessions")
+      .select("id, ride_plan_id, ride_plan_version, completed_at")
+      .not("ride_plan_id", "is", null);
+    if (startDate !== undefined) query = query.gte("performed_on", startDate);
+    if (endDate !== undefined) query = query.lte("performed_on", endDate);
+    const { data, error } = await query.order("id").range(from, from + PAGE - 1);
+    if (error) throw error;
+    const rows = (data ?? []) as { id: string; ride_plan_id: string; ride_plan_version: number | string; completed_at: string | null }[];
+    if (rows.length === 0) return rides;
+    for (const r of rows) {
+      rides.set(r.id, { ride_plan_id: r.ride_plan_id, ride_plan_version: Number(r.ride_plan_version), completed_at: r.completed_at ?? null });
+    }
+  }
+}
+
 // Just enough of the row to validate a rep-range patch against whichever bound the
 // caller didn't supply, without pulling in supabase.ts's private toExercise mapping.
 async function findExerciseRepRange(
@@ -233,19 +263,33 @@ function createSupabaseHandlers(getIdentity: () => Promise<IdentityResult>): Mcp
       }),
     get_day_templates: async () =>
       withIdentity(async (accessToken) => {
-        const { data, error } = await createUserScopedClient(accessToken).rpc("get_day_templates");
+        const client = createUserScopedClient(accessToken);
+        const { data, error } = await client.rpc("get_day_templates");
         if (error) return toolError(`get_day_templates failed: ${error.message}`);
-        return toolResult(data);
+        // Each row gains its day's ride plan name (AI-899): the RPC returns the id only.
+        if (!Array.isArray(data)) return toolResult(data);
+        try {
+          return toolResult(await withRidePlanNames(data as { ride_plan_id?: string | null }[], () => listRidePlans(client)));
+        } catch (e) {
+          return toolError(`get_day_templates failed: ${e instanceof Error ? e.message : ((e as { message?: string })?.message ?? String(e))}`);
+        }
       }),
     get_workout_history: async ({ start_date, end_date, exercise_name }) =>
       withIdentity(async (accessToken) => {
-        const { data, error } = await createUserScopedClient(accessToken).rpc("get_workout_history", {
+        const client = createUserScopedClient(accessToken);
+        const { data, error } = await client.rpc("get_workout_history", {
           start_date: start_date ?? null,
           end_date: end_date ?? null,
           exercise_name: exercise_name ?? null,
         });
         if (error) return toolError(`get_workout_history failed: ${error.message}`);
-        return toolResult(data);
+        // A ride session's rows gain its ride columns (AI-899): the RPC predates them.
+        if (!Array.isArray(data) || data.length === 0) return toolResult(data);
+        try {
+          return toolResult(withSessionRides(data as { session_id: string }[], await rideSessions(client, start_date, end_date)));
+        } catch (e) {
+          return toolError(`get_workout_history failed: ${e instanceof Error ? e.message : ((e as { message?: string })?.message ?? String(e))}`);
+        }
       }),
     scheme_history_for_day_exercise: async ({ workout_day_id, exercise_id }) =>
       withIdentity(async (accessToken) => {
@@ -280,6 +324,22 @@ function createSupabaseHandlers(getIdentity: () => Promise<IdentityResult>): Mcp
         // always returns an untracked day), so they'd be stale/wrong here. programId is the one
         // piece of program state worth echoing back, and is known directly from the input.
         return toolResult({ id: day.id, name: day.name, position: day.position, exerciseIds: day.exerciseIds, programId: program_id ?? null });
+      }),
+    set_day_ride_plan: async ({ day_id, ride_plan_id }) =>
+      withWriteTool("set_day_ride_plan", async (accessToken) => {
+        const dayIdError = invalidIdError("set_day_ride_plan", "day_id", day_id);
+        if (dayIdError) return dayIdError;
+        if (ride_plan_id !== null) {
+          const planIdError = invalidIdError("set_day_ride_plan", "ride_plan_id", ride_plan_id);
+          if (planIdError) return planIdError;
+        }
+        const client = createUserScopedClient(accessToken);
+        const day = await findDay(client, day_id);
+        if (!day) return toolError(`set_day_ride_plan failed: Day template ${day_id} not found.`);
+        // Throws "Ride plan <id> not found" for a missing or deleted plan.
+        const planId = ride_plan_id === null ? null : ride_plan_id.toLowerCase();
+        await setDayRidePlan(client, day.id, planId);
+        return toolResult({ id: day.id, name: day.name, position: day.position, ride_plan_id: planId });
       }),
     rename_day_template: async ({ day_id, name }) =>
       withWriteTool("rename_day_template", async (accessToken) => {

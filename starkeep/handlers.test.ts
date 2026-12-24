@@ -2,7 +2,7 @@
 // api/mcp.ts reaches src/data/supabaseClient.ts, which reads import.meta.env.
 /// <reference types="vite/client" />
 /**
- * All 42 MCP tools under Starkeep (AI-604), called in-process through the
+ * All 43 MCP tools under Starkeep (AI-604), called in-process through the
  * Hono app's `POST /mcp`.
  *
  * Real: the Hono app, the local `verifyDelegation` check,
@@ -292,6 +292,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Just enough PostgREST query builder for src/data/supabase.ts and api/mcp.ts. */
 class SbQuery implements PromiseLike<{ data: unknown; error: { message: string } | null }> {
   private filters: [string, unknown][] = [];
+  private notNull: string[] = [];
   private bounds: [string, "gte" | "lte", unknown][] = [];
   private orders: { col: string; asc: boolean }[] = [];
   private limitN?: number;
@@ -313,6 +314,12 @@ class SbQuery implements PromiseLike<{ data: unknown; error: { message: string }
     return this;
   }
   is(col: string, val: unknown) { this.filters.push([col, val]); return this; }
+  /** Only `.not(col, "is", null)` is used (api/mcp.ts's ride session read). */
+  not(col: string, op: string, val: unknown) {
+    if (op !== "is" || val !== null) throw new Error(`SbQuery.not(${col}, ${op}, ${String(val)}) is not supported`);
+    this.notNull.push(col);
+    return this;
+  }
   gte(col: string, val: unknown) { this.bounds.push([col, "gte", val]); return this; }
   lte(col: string, val: unknown) { this.bounds.push([col, "lte", val]); return this; }
   /** Each call adds a sort key after the earlier ones, as PostgREST does. */
@@ -357,6 +364,7 @@ class SbQuery implements PromiseLike<{ data: unknown; error: { message: string }
     let out = this.source().filter(
       (r) =>
         this.filters.every(([c, v]) => (v === null ? value(r, c) == null : value(r, c) === v)) &&
+        this.notNull.every((c) => value(r, c) != null) &&
         this.bounds.every(([c, op, v]) => {
           const x = r[c] as string | number;
           return op === "gte" ? x >= (v as string | number) : x <= (v as string | number);
@@ -565,7 +573,7 @@ function toolCall(name: string, args?: Record<string, unknown>) {
   return JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, ...(args ? { arguments: args } : {}) } });
 }
 
-/** Every tool called through the Starkeep app in this file; the last test checks all 42. */
+/** Every tool called through the Starkeep app in this file; the last test checks all 43. */
 const called = new Set<string>();
 
 /** Calls a tool locally, or in the cloud as the holder of `token`. */
@@ -694,7 +702,8 @@ describe("read tools: same text as api/mcp.ts's RPCs", () => {
 
   it("get_day_templates drops the deleted day and prints target_sets as jsonb does", async () => {
     const r = await parity("get_day_templates");
-    expect(text(r)).toBe(json(RPC_RESULTS.get_day_templates));
+    // AI-899: each row gains ride_plan_name after the RPC's ride_plan_id (no day has a plan).
+    expect(text(r)).toBe(json((RPC_RESULTS.get_day_templates as AnyRow[]).map((row) => ({ ...row, ride_plan_name: null }))));
     expect(text(r)).not.toContain("Old Legs");
   });
 
@@ -728,6 +737,39 @@ describe("read tools: same text as api/mcp.ts's RPCs", () => {
     const r = await parity("get_workout_history", { start_date: "2026-08-24", end_date: "2026-08-26" });
     expect(text(r)).toBe(json(RPC_RESULTS.get_workout_history));
     expect(text(r)).toContain('"workout_day_name": "Old Legs"');
+  });
+
+  // AI-899: a ride session's rows carry ride_plan_id, ride_plan_version and completed_at.
+  it("get_workout_history shows a ride session's plan, version ridden and completed_at", async () => {
+    const S6 = "50000000-0000-4000-8000-000000000006";
+    const plan = "a1000000-0000-4000-8000-000000000001";
+    seedSupabase();
+    sb.tables.sessions!.push({
+      id: S6, workout_day_id: D2, performed_on: "2026-08-25", created_at: TS("08-25"),
+      ride_plan_id: plan, ride_plan_version: 2, completed_at: "2026-08-25T18:30:00.5+00:00",
+    });
+    local().sessions!.push({
+      id: S6, workout_day_id: D2, performed_on: "2026-08-25", created_at: TS("08-25"),
+      ride_plan_id: plan, ride_plan_version: 2, completed_at: "2026-08-25T18:30:00.500Z",
+    });
+    // What Postgres returns: S6 has no sets, so one row with null set columns, after S5.
+    const pgRows = structuredClone(RPC_RESULTS.get_workout_history) as AnyRow[];
+    const s6Row = {
+      session_id: S6, performed_on: "2026-08-25", workout_day_id: D2, workout_day_name: "Pull",
+      exercise_id: null, exercise_name: null, set_number: null, weight: null, reps: null,
+    };
+    pgRows.splice(3, 0, s6Row);
+    vi.spyOn(sb.client, "rpc").mockImplementation(async (name: string) => ({
+      data: name === "get_workout_history" ? structuredClone(pgRows) : structuredClone(RPC_RESULTS[name]),
+      error: null,
+    }));
+    const args = { start_date: "2026-08-24", end_date: "2026-08-26" };
+    const supabase = await callSupabase("get_workout_history", args);
+    const starkeep = await callStarkeep("get_workout_history", args);
+    expect(text(starkeep)).toBe(text(supabase));
+    const expected = [...(RPC_RESULTS.get_workout_history as AnyRow[])];
+    expected.splice(3, 0, { ...s6Row, ride_plan_id: plan, ride_plan_version: 2, completed_at: "2026-08-25T18:30:00.5+00:00" });
+    expect(text(starkeep)).toBe(json(expected));
   });
 
   it("get_workout_history bounds the session read by the date range", async () => {
@@ -1059,6 +1101,91 @@ describe("ride plan tools (AI-895): same text on both backends, writes included"
     expect(text(await bothBackends("get_ride_plan", { plan_id: "Recovery spin" }))).toBe(
       'get_ride_plan failed: expected a UUID for plan_id, got "Recovery spin".',
     );
+  });
+
+  /** The fake RPC's get_day_templates rows (what Postgres returns), with D2 running `planId`. */
+  function rpcWithRideDay(planId: string): void {
+    const rows = (structuredClone(RPC_RESULTS.get_day_templates) as AnyRow[]).map((r) =>
+      r.workout_day_id === D2 ? { ...r, ride_plan_id: planId } : r,
+    );
+    vi.spyOn(sb.client, "rpc").mockImplementation(async (name: string) => ({
+      data: name === "get_day_templates" ? structuredClone(rows) : structuredClone(RPC_RESULTS[name]),
+      error: null,
+    }));
+  }
+  const ridePlanColumns = (rows: AnyRow[]) => rows.map((r) => [r.workout_day_id, r.ride_plan_id, r.ride_plan_name]);
+
+  // AI-899
+  it("set_day_ride_plan sets, renames through, refuses the delete, and clears a day's ride plan; get_day_templates shows it", async () => {
+    reply(await bothBackends("create_ride_plan", { name: "Zone 4 intervals", definition: ZONE_4 }));
+    const plan = NEW_IDS[0];
+    // An upper-case id names the same plan; the reply and the stored id are lower case.
+    expect(reply(await bothBackends("set_day_ride_plan", { day_id: D2, ride_plan_id: plan.toUpperCase() }))).toEqual({
+      id: D2, name: "Pull", position: 1, ride_plan_id: plan,
+    });
+    expect(local().workout_days!.find((d) => d.id === D2)!.ride_plan_id).toBe(plan);
+    expect(sb.tables.workout_days!.find((d) => d.id === D2)!.ride_plan_id).toBe(plan);
+
+    rpcWithRideDay(plan);
+    const templates = reply(await bothBackends("get_day_templates"));
+    expect(ridePlanColumns(templates)).toEqual([
+      [D1, null, null],
+      [D1, null, null],
+      [D2, plan, "Zone 4 intervals"],
+    ]);
+    // ride_plan_name is the last key, after the RPC's ride_plan_id.
+    expect(Object.keys(templates[2]).slice(-2)).toEqual(["ride_plan_id", "ride_plan_name"]);
+
+    // The name is the head version's.
+    reply(await bothBackends("rename_ride_plan", { plan_id: plan, name: "Hard intervals" }));
+    expect(ridePlanColumns(reply(await bothBackends("get_day_templates")))[2]).toEqual([D2, plan, "Hard intervals"]);
+
+    // A plan a live day runs cannot be deleted.
+    const refused = await bothBackends("delete_ride_plan", { plan_id: plan });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toContain("clear it with set_day_ride_plan first");
+
+    expect(reply(await bothBackends("set_day_ride_plan", { day_id: D2, ride_plan_id: null }))).toEqual({
+      id: D2, name: "Pull", position: 1, ride_plan_id: null,
+    });
+    expect(local().workout_days!.find((d) => d.id === D2)!.ride_plan_id).toBeNull();
+    reply(await bothBackends("delete_ride_plan", { plan_id: plan }));
+  });
+
+  it("get_day_templates names a day's deleted plan \"(deleted plan)\"", async () => {
+    reply(await bothBackends("create_ride_plan", { name: "Zone 4 intervals", definition: ZONE_4 }));
+    const plan = NEW_IDS[0];
+    reply(await bothBackends("delete_ride_plan", { plan_id: plan }));
+    // A day left pointing at the deleted plan (set before the delete guard existed).
+    local().workout_days!.find((d) => d.id === D2)!.ride_plan_id = plan;
+    sb.tables.workout_days!.find((d) => d.id === D2)!.ride_plan_id = plan;
+    rpcWithRideDay(plan);
+    expect(ridePlanColumns(reply(await bothBackends("get_day_templates")))[2]).toEqual([D2, plan, "(deleted plan)"]);
+  });
+
+  it("set_day_ride_plan errors: malformed ids, a missing or deleted day, a missing or deleted plan", async () => {
+    reply(await bothBackends("create_ride_plan", { name: "Zone 4 intervals", definition: ZONE_4 }));
+    const plan = NEW_IDS[0];
+    expect(text(await bothBackends("set_day_ride_plan", { day_id: "Pull", ride_plan_id: plan }))).toBe(
+      'set_day_ride_plan failed: expected a UUID for day_id, got "Pull".',
+    );
+    expect(text(await bothBackends("set_day_ride_plan", { day_id: D2, ride_plan_id: "Zone 4 intervals" }))).toBe(
+      'set_day_ride_plan failed: expected a UUID for ride_plan_id, got "Zone 4 intervals".',
+    );
+    expect(text(await bothBackends("set_day_ride_plan", { day_id: MISSING, ride_plan_id: plan }))).toBe(
+      `set_day_ride_plan failed: Day template ${MISSING} not found.`,
+    );
+    expect(text(await bothBackends("set_day_ride_plan", { day_id: D3, ride_plan_id: null }))).toBe(
+      `set_day_ride_plan failed: Day template ${D3} not found.`,
+    );
+    expect(text(await bothBackends("set_day_ride_plan", { day_id: D2, ride_plan_id: MISSING }))).toBe(
+      `set_day_ride_plan failed: Ride plan ${MISSING} not found`,
+    );
+    reply(await bothBackends("delete_ride_plan", { plan_id: plan }));
+    const deleted = await bothBackends("set_day_ride_plan", { day_id: D2, ride_plan_id: plan });
+    expect(text(deleted)).toBe(`set_day_ride_plan failed: Ride plan ${plan} not found`);
+    expect(deleted.isError).toBe(true);
+    expect(local().workout_days!.find((d) => d.id === D2)!.ride_plan_id ?? null).toBeNull();
   });
 });
 
@@ -1431,14 +1558,14 @@ describe("cloud mode", () => {
 
 // Runs last (vitest runs a file's tests in order): every tool was exercised.
 describe("coverage", () => {
-  it("every one of the 42 tools in tools/list was called through the Starkeep app above", async () => {
+  it("every one of the 43 tools in tools/list was called through the Starkeep app above", async () => {
     const res = await app.request("/mcp", {
       method: "POST",
       headers: mcpHeaders(),
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
     const names = ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
-    expect(names).toHaveLength(42);
+    expect(names).toHaveLength(43);
     expect(names.filter((n) => !called.has(n))).toEqual([]);
   });
 });

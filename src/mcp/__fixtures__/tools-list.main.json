@@ -67,7 +67,7 @@
     {
       "name": "get_day_templates",
       "title": "Day templates",
-      "description": "The authenticated user's day templates with their ordered exercises and each exercise's day-specific progressive scheme, or its uniform defaults when none is set.",
+      "description": "The authenticated user's day templates with their ordered exercises and each exercise's day-specific progressive scheme, or its uniform defaults when none is set. Each row also carries the day's ride plan: ride_plan_id and ride_plan_name (the plan's current name; both null for a day with no ride, and ride_plan_name \"(deleted plan)\" when the plan was deleted). Set it with set_day_ride_plan.",
       "inputSchema": {
         "type": "object",
         "properties": {}
@@ -79,7 +79,7 @@
     {
       "name": "get_workout_history",
       "title": "Workout history",
-      "description": "The authenticated user's full raw session history: every session with its date, associated day, and every logged set, unaggregated. Optionally filter by date range (start_date/end_date) and/or a partial exercise-name match; omit all filters for the full history.",
+      "description": "The authenticated user's full raw session history: every session with its date, associated day, and every logged set, unaggregated. A ride session's rows also carry ride_plan_id, ride_plan_version (the version ridden) and completed_at. Optionally filter by date range (start_date/end_date) and/or a partial exercise-name match; omit all filters for the full history.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -168,6 +168,34 @@
         },
         "required": [
           "name"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "set_day_ride_plan",
+      "title": "Set day ride plan",
+      "description": "Sets the ride plan a day template belonging to the authenticated user runs (ride_plan_id from list_ride_plans), or clears it with ride_plan_id null. A day can hold exercises, a ride, or both. A ride day is completed by running the ride in the app's timer, which records the session; get_day_templates shows each day's ride_plan_id and ride_plan_name. The plan must exist and not be deleted. Returns the day with its ride_plan_id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "day_id": {
+            "type": "string"
+          },
+          "ride_plan_id": {
+            "description": "The ride plan the day runs, or null to clear it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "day_id",
+          "ride_plan_id"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
@@ -780,7 +808,7 @@
     {
       "name": "get_ride_plan",
       "title": "Get ride plan",
-      "description": "One ride plan in full, targeted by plan_id (from list_ride_plans), at its current version or at `version`: every section and repeat with its id, duration, power target (as stored, its zone, its % FTP range, and watts at the FTP in use now, as power_curve reports it), cadence and cue; the totals, step count and time in each zone; and the FTP used. Watts are computed on every read, so a new FTP changes them; with no FTP the targets are % FTP only and ftp_note says FTP is not set. Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. Editing a section inside a repeat changes every repetition.",
+      "description": "One ride plan in full, targeted by plan_id (from list_ride_plans), at its current version or at `version`: every section and repeat with its id, duration, power target (as stored, its zone, its % FTP range, and watts at the FTP in use now, as power_curve reports it), cadence and cue; the totals, step count and time in each zone; and the FTP used. Watts are computed on every read, so a new FTP changes them; with no FTP the targets are % FTP only and ftp_note says FTP is not set. Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. skip_last must be less than the number of items in the repeat, so removing an item from a repeat that has skip_last may also need skip_last lowered in the same edit_ride_plan call. Editing a section inside a repeat changes every repetition.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -824,7 +852,7 @@
     {
       "name": "create_ride_plan",
       "title": "Create ride plan",
-      "description": "Creates a ride plan from `definition` (the format below, without ids): validates it, gives every section and repeat an id, and saves it as version 1. All or nothing: an invalid plan saves nothing and the error lists every problem. With dry_run nothing is saved. The reply is the resulting plan as get_ride_plan shows it, with saved (true or false). Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. Editing a section inside a repeat changes every repetition.",
+      "description": "Creates a ride plan from `definition` (the format below, without ids): validates it, gives every section and repeat an id, and saves it as version 1. All or nothing: an invalid plan saves nothing and the error lists every problem. With dry_run nothing is saved. The reply is the resulting plan as get_ride_plan shows it, with saved (true or false). Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. skip_last must be less than the number of items in the repeat, so removing an item from a repeat that has skip_last may also need skip_last lowered in the same edit_ride_plan call. Editing a section inside a repeat changes every repetition.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -990,7 +1018,7 @@
     {
       "name": "edit_ride_plan",
       "title": "Edit ride plan",
-      "description": "Applies every op in `ops`, in order, to a ride plan's current version and saves the result as a new version (change \"edit\"). Ops: update {op: \"update\", id, set: {duration_s, name, cue, power, cadence (null clears power or cadence) for a section; count, skip_last, name for a repeat}}; insert {op: \"insert\", parent_id (a repeat's id, or null for the top level), index? (default the end), item (a section or repeat without ids)}; move {op: \"move\", id, parent_id, index?}; remove {op: \"remove\", id}. Ids come from get_ride_plan. A section inside a repeat is stored once, so editing it changes every repetition: one update of the rest section of a 7 × (effort, rest) repeat sets all six rests. All or nothing: if any op or the resulting plan is invalid, nothing is saved and the error lists every problem with the id it is about. With expected_version, the edit fails with a conflict when the plan is no longer at that version (re-read it and apply the change again). With dry_run nothing is saved. The reply is the resulting plan as get_ride_plan shows it, with saved and the new version number. Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. Editing a section inside a repeat changes every repetition.",
+      "description": "Applies every op in `ops`, in order, to a ride plan's current version and saves the result as a new version (change \"edit\"). Ops: update {op: \"update\", id, set: {duration_s, name, cue, power, cadence (null clears power or cadence) for a section; count, skip_last, name for a repeat}}; insert {op: \"insert\", parent_id (a repeat's id, or null for the top level), index? (default the end), item (a section or repeat without ids)}; move {op: \"move\", id, parent_id, index?}; remove {op: \"remove\", id}. Ids come from get_ride_plan. A section inside a repeat is stored once, so editing it changes every repetition: one update of the rest section of a 7 × (effort, rest) repeat sets all six rests. All or nothing: if any op or the resulting plan is invalid, nothing is saved and the error lists every problem with the id it is about. With expected_version, the edit fails with a conflict when the plan is no longer at that version (re-read it and apply the change again). With dry_run nothing is saved. The reply is the resulting plan as get_ride_plan shows it, with saved and the new version number. Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. skip_last must be less than the number of items in the repeat, so removing an item from a repeat that has skip_last may also need skip_last lowered in the same edit_ride_plan call. Editing a section inside a repeat changes every repetition.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1388,7 +1416,7 @@
     {
       "name": "delete_ride_plan",
       "title": "Delete ride plan",
-      "description": "Soft-deletes a ride plan: it disappears from list_ride_plans and every other ride plan tool, but its versions are kept, not erased.",
+      "description": "Soft-deletes a ride plan: it disappears from list_ride_plans and every other ride plan tool, but its versions are kept, not erased. A plan a day template still runs cannot be deleted: clear it from that day with set_day_ride_plan (ride_plan_id null) first.",
       "inputSchema": {
         "type": "object",
         "properties": {

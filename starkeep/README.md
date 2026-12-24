@@ -12,7 +12,7 @@ What works today: the SPA is served on both surfaces, `POST /mcp` is an MCP
 endpoint that outside clients reach with the platform's delegated access
 (OAuth sign-in or a pasted token; see
 [Delegated route: `POST /mcp`](#delegated-route-post-mcp)), and
-`/api/local-data/*` is the browser's signing proxy to the app's tables. The endpoint serves the 42
+`/api/local-data/*` is the browser's signing proxy to the app's tables. The endpoint serves the 43
 tools pinned in `src/mcp/__fixtures__/tools-list.main.json`; the ride plan tools are listed
 under [Ride plan tools](#ride-plan-tools).
 
@@ -22,7 +22,7 @@ under [Ride plan tools](#ride-plan-tools).
 | --- | --- |
 | `starkeep.manifest.json` | App id `exercise`, tier `community`, targets `local` + `cloud`, the syncable tables, the `static` compute handler. |
 | `starkeep/server.ts` | The Hono app (`app.fetch`) both surfaces run: `POST /mcp`, `GET /starkeep-runtime-config`, `/api/session[/*]`, `/api/local-data/*`. |
-| `starkeep/mcp.ts` | `createExerciseMcpServer(deps)`, serving the 42 tools pinned in `src/mcp/__fixtures__/tools-list.main.json`, and the stateless JSON transport per request. `deps.principal` is who the request acts for, as `verifyDelegation` returned it. |
+| `starkeep/mcp.ts` | `createExerciseMcpServer(deps)`, serving the 43 tools pinned in `src/mcp/__fixtures__/tools-list.main.json`, and the stateless JSON transport per request. `deps.principal` is who the request acts for, as `verifyDelegation` returned it. |
 | `starkeep/serverTransport.ts` | `createServerTransport({ delegation? })`: server-side `Transport` to the app's tables over `signedFetch`, forwarding the delegation token when given. |
 | `starkeep/cloud/` | `npm run test:cloud`: `/mcp` on a throwaway AWS test stack. See [Cloud test](#cloud-test). |
 | `starkeep/platform/` | `npm run test:platform`: the DataLayer contract on a real local data server. See [Platform test](#platform-test). |
@@ -139,7 +139,7 @@ The script runs `vite build` with `VITE_DATA_BACKEND=starkeep` into a staging
    curl -s -X POST http://127.0.0.1:<port>/mcp \
      -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
      -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-   # → a JSON-RPC result whose "tools" array lists the 42 tools
+   # → a JSON-RPC result whose "tools" array lists the 43 tools
    ```
 
 Later, `starkeep update --all` pulls `starkeep-core` and this repo and applies
@@ -181,7 +181,7 @@ both.
    curl -s -X POST http://127.0.0.1:<port>/mcp \
      -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
      -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-   # → a JSON-RPC result whose "tools" array lists the 42 tools
+   # → a JSON-RPC result whose "tools" array lists the 43 tools
    ```
 
 You can also run the server without admin-web:
@@ -341,8 +341,17 @@ reports it). Every write and dry run replies with the resulting plan in the
 | `edit_ride_plan` | `plan_id`, `ops`, `expected_version?`, `dry_run?` | Applies every op to the head version, validates, saves a new version (`edit`); a stale `expected_version` is a conflict. |
 | `copy_ride_plan` | `plan_id`, `version?`, `name?` | A new plan whose version 1 is that version (ids kept); default name `<name> (copy)`. |
 | `rename_ride_plan` | `plan_id`, `name` | A new version with the same definition and the new name (`rename`). |
-| `delete_ride_plan` | `plan_id` | Soft delete; the versions are kept. |
+| `delete_ride_plan` | `plan_id` | Soft delete; the versions are kept. Refused while a live day runs the plan: clear it with `set_day_ride_plan` first. |
 | `restore_ride_plan_version` | `plan_id`, `version?` | A new version copying `version` (default head − 1) exactly (`restore v<n>`). |
+
+Ride days (AI-899): `set_day_ride_plan` (`day_id`, `ride_plan_id` or null)
+sets or clears the ride a day runs; a day can hold exercises, a ride, or both,
+and a ride day is completed by running the ride in the app's timer.
+`get_day_templates` rows carry `ride_plan_id` and `ride_plan_name` (the head
+version's name, `"(deleted plan)"` for a deleted plan), and
+`get_workout_history` rows of a ride session carry `ride_plan_id`,
+`ride_plan_version` and `completed_at`. Both are added by `src/mcp/rideDays.ts`
+on both backends.
 
 ## Cloud test
 
@@ -363,7 +372,7 @@ checks:
 
 - A request without a token gets the gateway's 401, and the route's protected
   resource metadata names the deployment's authorization server.
-- The `readwrite` token lists the 42 tools, creates an exercise, and reads it
+- The `readwrite` token lists the 43 tools, creates an exercise, and reads it
   back.
 - The `read` token reads, and the platform refuses its write.
 - A token the deployment did not sign gets 401.

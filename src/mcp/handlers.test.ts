@@ -17,6 +17,7 @@ const EXPECTED_TOOL_NAMES = [
   "scheme_history_for_day_exercise",
   "adherence_for_day",
   "create_day_template",
+  "set_day_ride_plan",
   "rename_day_template",
   "delete_day_template",
   "create_exercise",
@@ -56,7 +57,9 @@ const EXPECTED_TOOL_NAMES = [
 // before the AI-589 extraction, then regenerated from tools/list when AI-654
 // appended the seven ride tools (the first 25 entries are unchanged), and again when
 // AI-889 appended get_activity_streams (the first 32 are unchanged), and again when
-// AI-895 appended the nine ride plan tools (the first 33 are unchanged). Any drift in
+// AI-895 appended the nine ride plan tools (the first 33 are unchanged), and again when
+// AI-899 inserted set_day_ride_plan after create_day_template and reworded the
+// day, history and ride plan descriptions. Any drift in
 // a name, title, description, schema or order fails the comparison below.
 const MAIN_TOOLS_LIST: unknown = JSON.parse(mainToolsListJson);
 
@@ -82,7 +85,7 @@ async function connect(handlers: McpToolHandlers): Promise<Client> {
 }
 
 describe("registerTools", () => {
-  it("registers exactly the 42 tools, in the order main registers them", async () => {
+  it("registers exactly the 43 tools, in the order main registers them", async () => {
     const server = new McpServer({ name: "exercise-mcp", version: "0.1.0" });
     const registerTool = vi.spyOn(server, "registerTool");
     registerTools(server, stubHandlers());
@@ -185,7 +188,7 @@ describe("registerTools", () => {
 // Type-level contract: checked by `npm run typecheck` (tsc --noEmit covers src/**,
 // test files included), where an unused @ts-expect-error is itself an error.
 describe("McpToolHandlers type", () => {
-  it("has exactly the ToolName keys, and ToolName is exactly the 42 tool names", () => {
+  it("has exactly the ToolName keys, and ToolName is exactly the 43 tool names", () => {
     expectTypeOf<keyof McpToolHandlers>().toEqualTypeOf<ToolName>();
     expectTypeOf<ToolName>().toEqualTypeOf<(typeof EXPECTED_TOOL_NAMES)[number]>();
   });
@@ -202,6 +205,7 @@ describe("McpToolHandlers type", () => {
       end_date?: string | undefined;
       exercise_name?: string | undefined;
     }>();
+    expectTypeOf<ToolInput<"set_day_ride_plan">>().toEqualTypeOf<{ day_id: string; ride_plan_id: string | null }>();
     expectTypeOf<ToolInput<"weekly_volume">>().toEqualTypeOf<Record<string, never>>();
   });
 
