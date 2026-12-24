@@ -7,7 +7,7 @@
  * - A request without a token gets the gateway's 401, and the route's
  *   protected resource metadata names the deployment's authorization server.
  *   That is what an MCP client needs to start OAuth sign-in.
- * - A `readwrite` delegation lists the 32 tools, writes, and reads its write.
+ * - A `readwrite` delegation lists the 42 tools, writes, and reads its write.
  * - A `read` delegation reads, and the platform refuses its write.
  * - A token the deployment did not sign gets 401.
  *
@@ -80,10 +80,10 @@ describe.skipIf(!run.enabled)("Exercise /mcp on a cloud test stack", () => {
     expect(await as.json()).toMatchObject({ issuer: run.gatewayUrl });
   });
 
-  it("lists the 32 tools, writes and reads its write under a readwrite delegation", async () => {
+  it("lists the 42 tools, writes and reads its write under a readwrite delegation", async () => {
     const token = run.delegationTokens.readwrite;
     const list = (await rpc("tools/list", {}, token)) as { tools: unknown[] };
-    expect(list.tools).toHaveLength(32);
+    expect(list.tools).toHaveLength(42);
 
     const name = `Cloud Press ${randomUUID().slice(0, 8)}`;
     const created = await callTool("create_exercise", { name }, token);

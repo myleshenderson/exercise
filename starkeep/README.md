@@ -12,8 +12,9 @@ What works today: the SPA is served on both surfaces, `POST /mcp` is an MCP
 endpoint that outside clients reach with the platform's delegated access
 (OAuth sign-in or a pasted token; see
 [Delegated route: `POST /mcp`](#delegated-route-post-mcp)), and
-`/api/local-data/*` is the browser's signing proxy to the app's tables. The endpoint serves the 32
-tools pinned in `src/mcp/__fixtures__/tools-list.main.json`.
+`/api/local-data/*` is the browser's signing proxy to the app's tables. The endpoint serves the 42
+tools pinned in `src/mcp/__fixtures__/tools-list.main.json`; the ride plan tools are listed
+under [Ride plan tools](#ride-plan-tools).
 
 ## Files
 
@@ -21,7 +22,7 @@ tools pinned in `src/mcp/__fixtures__/tools-list.main.json`.
 | --- | --- |
 | `starkeep.manifest.json` | App id `exercise`, tier `community`, targets `local` + `cloud`, the syncable tables, the `static` compute handler. |
 | `starkeep/server.ts` | The Hono app (`app.fetch`) both surfaces run: `POST /mcp`, `GET /starkeep-runtime-config`, `/api/session[/*]`, `/api/local-data/*`. |
-| `starkeep/mcp.ts` | `createExerciseMcpServer(deps)`, serving the 32 tools pinned in `src/mcp/__fixtures__/tools-list.main.json`, and the stateless JSON transport per request. `deps.principal` is who the request acts for, as `verifyDelegation` returned it. |
+| `starkeep/mcp.ts` | `createExerciseMcpServer(deps)`, serving the 42 tools pinned in `src/mcp/__fixtures__/tools-list.main.json`, and the stateless JSON transport per request. `deps.principal` is who the request acts for, as `verifyDelegation` returned it. |
 | `starkeep/serverTransport.ts` | `createServerTransport({ delegation? })`: server-side `Transport` to the app's tables over `signedFetch`, forwarding the delegation token when given. |
 | `starkeep/cloud/` | `npm run test:cloud`: `/mcp` on a throwaway AWS test stack. See [Cloud test](#cloud-test). |
 | `starkeep/platform/` | `npm run test:platform`: the DataLayer contract on a real local data server. See [Platform test](#platform-test). |
@@ -138,7 +139,7 @@ The script runs `vite build` with `VITE_DATA_BACKEND=starkeep` into a staging
    curl -s -X POST http://127.0.0.1:<port>/mcp \
      -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
      -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-   # → a JSON-RPC result whose "tools" array lists the 32 tools
+   # → a JSON-RPC result whose "tools" array lists the 42 tools
    ```
 
 Later, `starkeep update --all` pulls `starkeep-core` and this repo and applies
@@ -180,7 +181,7 @@ both.
    curl -s -X POST http://127.0.0.1:<port>/mcp \
      -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
      -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
-   # → a JSON-RPC result whose "tools" array lists the 32 tools
+   # → a JSON-RPC result whose "tools" array lists the 42 tools
    ```
 
 You can also run the server without admin-web:
@@ -320,6 +321,29 @@ never SSE. The class is `WebStandardStreamableHTTPServerTransport`. It is the
 web-`Request` version of `StreamableHTTPServerTransport`, which only wraps it
 for Node `req`/`res`. Hono hands the app a web `Request`.
 
+### Ride plan tools
+
+The nine ride plan tools (AI-895, epic AI-892) are one shared handler set,
+`createRidePlanToolHandlers` in `src/analysis/ridePlans/`, over this
+request's DataLayer here and over the `src/data/supabase.ts` functions with a
+user-scoped client in `api/mcp.ts`, so both answer byte for byte
+(`starkeep/handlers.test.ts`). Every write saves a new immutable version;
+watts are computed on each read from the FTP in use (as `power_curve`
+reports it). Every write and dry run replies with the resulting plan in the
+`get_ride_plan` shape plus `saved`.
+
+| Tool | Input | Does |
+| --- | --- | --- |
+| `list_ride_plans` | none | Each live plan: `plan_id`, name, current version, total time, step count, time in each zone. |
+| `get_ride_plan` | `plan_id`, `version?` | The full tree with ids, durations, targets and watts at the current FTP, cadence and cue; totals, time in zone, the FTP used. |
+| `list_ride_plan_versions` | `plan_id` | Each version, newest first: version, name, change, created_at, total time. |
+| `create_ride_plan` | `name`, `definition`, `dry_run?` | Validates, assigns ids, saves version 1 (unless `dry_run`). |
+| `edit_ride_plan` | `plan_id`, `ops`, `expected_version?`, `dry_run?` | Applies every op to the head version, validates, saves a new version (`edit`); a stale `expected_version` is a conflict. |
+| `copy_ride_plan` | `plan_id`, `version?`, `name?` | A new plan whose version 1 is that version (ids kept); default name `<name> (copy)`. |
+| `rename_ride_plan` | `plan_id`, `name` | A new version with the same definition and the new name (`rename`). |
+| `delete_ride_plan` | `plan_id` | Soft delete; the versions are kept. |
+| `restore_ride_plan_version` | `plan_id`, `version?` | A new version copying `version` (default head − 1) exactly (`restore v<n>`). |
+
 ## Cloud test
 
 `npm run test:cloud` checks `/mcp` on a real Starkeep cloud, using
@@ -339,7 +363,7 @@ checks:
 
 - A request without a token gets the gateway's 401, and the route's protected
   resource metadata names the deployment's authorization server.
-- The `readwrite` token lists the 32 tools, creates an exercise, and reads it
+- The `readwrite` token lists the 42 tools, creates an exercise, and reads it
   back.
 - The `read` token reads, and the platform refuses its write.
 - A token the deployment did not sign gets 401.

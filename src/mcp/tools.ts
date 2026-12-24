@@ -1,9 +1,11 @@
 import { z } from "zod";
+import { editOpSchema, ridePlanDefinitionInputSchema } from "../ridePlans/index.js";
 
-// The 33 MCP tools exposed by every backend (the Vercel/Supabase server in
+// The 42 MCP tools exposed by every backend (the Vercel/Supabase server in
 // api/mcp.ts today, Starkeep next): name, title, description and zod input shape.
 // Data access lives in each backend's McpToolHandlers (see ./handlers.ts); nothing
-// here may import from api/, src/data/ or @supabase/*.
+// here may import from api/, src/data/ or @supabase/*. The ride plan tools' input shapes
+// are the zod schemas of the ride plan format (src/ridePlans, pure).
 //
 // Array order is registration order, which is the order tools/list returns them in.
 // A tool with `inputSchema: undefined` is registered with no input schema at all
@@ -13,6 +15,11 @@ import { z } from "zod";
 // Every *_id parameter targets a Postgres `uuid` column, but the schemas stay plain
 // z.string(): malformed ids are rejected by the handlers with a tool error (see
 // invalidIdError in ./format.ts), not by schema validation.
+// The ride plan format in a few lines, appended to the descriptions of the tools that read or
+// write a plan's tree (AI-895). Zones are COGGAN_POWER_ZONES (src/metrics/display.ts).
+const RIDE_PLAN_FORMAT =
+  "Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. Editing a section inside a repeat changes every repetition.";
+
 export const TOOL_DEFINITIONS = [
   {
     name: "progression_for_exercise",
@@ -285,6 +292,94 @@ export const TOOL_DEFINITIONS = [
         .describe("Target and upper bound on samples per stream, an integer of at least 1: the window is cut into buckets of ceil(window / resolution) whole seconds, which can yield fewer samples (e.g. a 100 s window at resolution 60 gives interval_s 2 and 50 samples); sample_count and interval_s report what was returned. Omit for one per second, up to the 2,000-sample cap."),
       start_s: z.number().optional().describe("Start of the window in whole seconds from the activity start (default 0)."),
       end_s: z.number().optional().describe("End of the window in whole seconds from the activity start (default the end of the longest stream)."),
+    },
+  },
+  {
+    name: "list_ride_plans",
+    title: "List ride plans",
+    description:
+      "The authenticated user's saved ride plans (structured indoor rides: timed sections and repeats with power, cadence and cues), newest first: each plan's plan_id, name, current version, total time (total_s and h:mm:ss), step count (the sections a rider goes through, repeats expanded) and time in each power zone. Deleted plans are not listed. Use get_ride_plan for a plan's full tree.",
+    inputSchema: undefined,
+  },
+  {
+    name: "get_ride_plan",
+    title: "Get ride plan",
+    description:
+      "One ride plan in full, targeted by plan_id (from list_ride_plans), at its current version or at `version`: every section and repeat with its id, duration, power target (as stored, its zone, its % FTP range, and watts at the FTP in use now, as power_curve reports it), cadence and cue; the totals, step count and time in each zone; and the FTP used. Watts are computed on every read, so a new FTP changes them; with no FTP the targets are % FTP only and ftp_note says FTP is not set. " +
+      RIDE_PLAN_FORMAT,
+    inputSchema: {
+      plan_id: z.string(),
+      version: z.number().optional().describe("The version to read, an integer of at least 1; omit for the current version."),
+    },
+  },
+  {
+    name: "list_ride_plan_versions",
+    title: "List ride plan versions",
+    description:
+      "Every saved version of one ride plan, newest first: version, name, change (create, edit, rename, restore vN, copy of <plan_id> vN), created_at and total time. Versions are immutable: every write saves a new one, and restore_ride_plan_version brings an old one back as a new version.",
+    inputSchema: { plan_id: z.string() },
+  },
+  {
+    name: "create_ride_plan",
+    title: "Create ride plan",
+    description:
+      "Creates a ride plan from `definition` (the format below, without ids): validates it, gives every section and repeat an id, and saves it as version 1. All or nothing: an invalid plan saves nothing and the error lists every problem. With dry_run nothing is saved. The reply is the resulting plan as get_ride_plan shows it, with saved (true or false). " +
+      RIDE_PLAN_FORMAT,
+    inputSchema: {
+      name: z.string().describe("The plan's name, 1 to 80 characters."),
+      definition: ridePlanDefinitionInputSchema,
+      dry_run: z.boolean().optional().describe("Validate and show the resulting plan without saving it."),
+    },
+  },
+  {
+    name: "edit_ride_plan",
+    title: "Edit ride plan",
+    description:
+      "Applies every op in `ops`, in order, to a ride plan's current version and saves the result as a new version (change \"edit\"). Ops: update {op: \"update\", id, set: {duration_s, name, cue, power, cadence (null clears power or cadence) for a section; count, skip_last, name for a repeat}}; insert {op: \"insert\", parent_id (a repeat's id, or null for the top level), index? (default the end), item (a section or repeat without ids)}; move {op: \"move\", id, parent_id, index?}; remove {op: \"remove\", id}. Ids come from get_ride_plan. A section inside a repeat is stored once, so editing it changes every repetition: one update of the rest section of a 7 × (effort, rest) repeat sets all six rests. All or nothing: if any op or the resulting plan is invalid, nothing is saved and the error lists every problem with the id it is about. With expected_version, the edit fails with a conflict when the plan is no longer at that version (re-read it and apply the change again). With dry_run nothing is saved. The reply is the resulting plan as get_ride_plan shows it, with saved and the new version number. " +
+      RIDE_PLAN_FORMAT,
+    inputSchema: {
+      plan_id: z.string(),
+      ops: z.array(editOpSchema).describe("The edits, applied in order to a copy; at least one."),
+      expected_version: z
+        .number()
+        .optional()
+        .describe("The version the ops were written against (from get_ride_plan); the edit fails with a conflict when the plan has moved on."),
+      dry_run: z.boolean().optional().describe("Apply and validate the ops and show the result without saving it."),
+    },
+  },
+  {
+    name: "copy_ride_plan",
+    title: "Copy ride plan",
+    description:
+      "Creates a new ride plan whose version 1 is a version of another plan (its current version unless `version` is given), with the same section and repeat ids; change \"copy of <plan_id> v<n>\". The name defaults to \"<name> (copy)\". The reply is the new plan as get_ride_plan shows it, with saved.",
+    inputSchema: {
+      plan_id: z.string(),
+      version: z.number().optional().describe("The version to copy, an integer of at least 1; omit for the current version."),
+      name: z.string().optional().describe("The new plan's name, 1 to 80 characters; default \"<name> (copy)\"."),
+    },
+  },
+  {
+    name: "rename_ride_plan",
+    title: "Rename ride plan",
+    description:
+      "Renames a ride plan: saves a new version with the same definition and the new name (change \"rename\"). The reply is the plan as get_ride_plan shows it, with saved and the new version number.",
+    inputSchema: { plan_id: z.string(), name: z.string().describe("The new name, 1 to 80 characters.") },
+  },
+  {
+    name: "delete_ride_plan",
+    title: "Delete ride plan",
+    description:
+      "Soft-deletes a ride plan: it disappears from list_ride_plans and every other ride plan tool, but its versions are kept, not erased.",
+    inputSchema: { plan_id: z.string() },
+  },
+  {
+    name: "restore_ride_plan_version",
+    title: "Restore ride plan version",
+    description:
+      "Undo for ride plans: saves a new version that copies an earlier version exactly (name and definition), by default the one before the current version; change \"restore v<n>\". History is never rewritten, so a restore can itself be undone. A plan with only one version has nothing to restore. The reply is the plan as get_ride_plan shows it, with saved and the new version number.",
+    inputSchema: {
+      plan_id: z.string(),
+      version: z.number().optional().describe("The version to bring back, an integer of at least 1 below the current version; default the current version minus 1."),
     },
   },
 ] as const satisfies readonly ToolDefinition[];

@@ -1,5 +1,5 @@
 /**
- * The Starkeep implementation of all 32 MCP tools (AI-604).
+ * The Starkeep implementation of all 42 MCP tools (AI-604).
  *
  * `api/mcp.ts` (the Supabase handler set) is the behavioural reference: same
  * validation, same lookups in the same order, same error texts, same output
@@ -19,6 +19,9 @@
  *   no ride tables yet (decision 3): its ride reads answer "nothing stored",
  *   so these tools return the empty-account answer, as Supabase does for a
  *   user with no rides.
+ * - The nine ride plan tools (AI-895) are the shared `src/analysis/ridePlans`
+ *   handlers over this request's DataLayer (its six ride plan methods) and
+ *   the FTP in use as `power_curve` reports it.
  *
  * Built per request over a transport carrying that request's user token
  * (see `mcp.ts`); nothing here holds a client between requests.
@@ -58,7 +61,8 @@ import {
   type WorkoutDayRow,
 } from "../src/analysis/index.js";
 import { compileIlike } from "../src/analysis/sqlSemantics.js";
-import { createRideToolHandlers } from "../src/analysis/rides/index.js";
+import { createRidePlanToolHandlers } from "../src/analysis/ridePlans/index.js";
+import { createRideToolHandlers, ftpInUseReader } from "../src/analysis/rides/index.js";
 import { DEFAULT_ATHLETE_TIMEZONE } from "../src/metrics/dates.js";
 
 // ---- Starkeep rows (starkeep.manifest.json tables) --------------------------
@@ -334,6 +338,18 @@ export function createStarkeepHandlers(data: DataLayer, rows: RowClient): McpToo
     // The seven ride analytics read tools, shared with api/mcp.ts (src/analysis/rides).
     // Starkeep has no env: the same default zone the Supabase server falls back to.
     ...createRideToolHandlers((run) => run(data), { defaultTimeZone: DEFAULT_ATHLETE_TIMEZONE }),
+    // The nine ride plan tools, shared with api/mcp.ts (src/analysis/ridePlans).
+    ...createRidePlanToolHandlers((run) =>
+      run({
+        listRidePlans: () => data.listRidePlans(),
+        getRidePlan: (planId, version) => data.getRidePlan(planId, version),
+        listRidePlanVersions: (planId) => data.listRidePlanVersions(planId),
+        createRidePlan: (input) => data.createRidePlan(input),
+        addRidePlanVersion: (input) => data.addRidePlanVersion(input),
+        deleteRidePlan: (planId) => data.deleteRidePlan(planId),
+        getFtp: ftpInUseReader(data, { defaultTimeZone: DEFAULT_ATHLETE_TIMEZONE }),
+      }),
+    ),
     progression_for_exercise: ({ exercise_name }) =>
       readTool("progression_for_exercise", async () =>
         progressionForExercise(await setsForName(exercise_name), { exercise_name }),

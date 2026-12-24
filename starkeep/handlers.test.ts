@@ -2,7 +2,7 @@
 // api/mcp.ts reaches src/data/supabaseClient.ts, which reads import.meta.env.
 /// <reference types="vite/client" />
 /**
- * All 33 MCP tools under Starkeep (AI-604), called in-process through the
+ * All 42 MCP tools under Starkeep (AI-604), called in-process through the
  * Hono app's `POST /mcp`.
  *
  * Real: the Hono app, the local `verifyDelegation` check,
@@ -24,6 +24,11 @@
  * (`src/analysis/rides/testFixtures.ts`), written to Starkeep through the
  * Starkeep DataLayer (AI-825) and copied, in Supabase column form, from the
  * resulting rows into the fake Supabase, so both backends hold the same ids.
+ *
+ * The ride plan tools (AI-895) run one sequence of calls against both backends
+ * (`bothBackends`): each starts empty, plan ids come from NEW_IDS on both, and
+ * section and repeat ids from the same counter, so the replies match byte for
+ * byte, writes included.
  */
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -315,10 +320,40 @@ class SbQuery implements PromiseLike<{ data: unknown; error: { message: string }
   single() { this.mode = "single"; return this; }
   maybeSingle() { this.mode = "maybeSingle"; return this; }
 
+  /**
+   * The rows a query reads. `ride_plan_heads` is the view (each live plan's latest version,
+   * with plan_created_at); a ride_plan_versions select carries the `ride_plans!inner(...)`
+   * embed, which `.is("ride_plans.deleted_at", null)` filters on.
+   */
+  private source(): AnyRow[] {
+    const plans = new Map((sb.tables.ride_plans ?? []).map((p) => [p.id, p]));
+    if (this.table === "ride_plan_heads") {
+      const heads = new Map<unknown, AnyRow>();
+      for (const v of sb.tables.ride_plan_versions ?? []) {
+        const plan = plans.get(v.plan_id);
+        if (!plan || plan.deleted_at != null) continue;
+        const best = heads.get(v.plan_id);
+        if (!best || (best.version as number) < (v.version as number)) heads.set(v.plan_id, { ...v, plan_created_at: plan.created_at });
+      }
+      return [...heads.values()];
+    }
+    const rows = sb.tables[this.table]!;
+    if (this.table === "ride_plan_versions" && this.op === "select") {
+      return rows.map((r) => {
+        const plan = plans.get(r.plan_id);
+        return { ...r, ride_plans: plan ? { created_at: plan.created_at, deleted_at: plan.deleted_at ?? null } : null };
+      });
+    }
+    return rows;
+  }
+
   private matched(): AnyRow[] {
-    let out = sb.tables[this.table]!.filter(
+    // A dotted column filters on an embedded row (`ride_plans.deleted_at`).
+    const value = (r: AnyRow, c: string): unknown =>
+      c.includes(".") ? c.split(".").reduce<unknown>((o, k) => (o as AnyRow | null | undefined)?.[k], r) : r[c];
+    let out = this.source().filter(
       (r) =>
-        this.filters.every(([c, v]) => (v === null ? r[c] == null : r[c] === v)) &&
+        this.filters.every(([c, v]) => (v === null ? value(r, c) == null : value(r, c) === v)) &&
         this.bounds.every(([c, op, v]) => {
           const x = r[c] as string | number;
           return op === "gte" ? x >= (v as string | number) : x <= (v as string | number);
@@ -367,7 +402,11 @@ class SbQuery implements PromiseLike<{ data: unknown; error: { message: string }
     const inputs = Array.isArray(this.payload) ? this.payload : [this.payload!];
     const inserted = inputs.map((input) => {
       // Column defaults from supabase/migrations: position 0, nullable columns null.
-      const row: AnyRow = { id: sb.nextId(), position: 0, deleted_at: null, created_at: new Date().toISOString(), ...input };
+      // ride_plan_versions has no id of its own: its key is (plan_id, version).
+      const row: AnyRow =
+        this.table === "ride_plan_versions"
+          ? { created_at: new Date().toISOString(), ...input }
+          : { id: sb.nextId(), position: 0, deleted_at: null, created_at: new Date().toISOString(), ...input };
       table.push(row);
       return row;
     });
@@ -444,6 +483,8 @@ let supabaseRides: Record<string, AnyRow[]> = {};
 function seedSupabase(): void {
   sb.tables = structuredClone(SCENARIO) as unknown as Record<string, AnyRow[]>;
   for (const t of RIDE_TABLES) sb.tables[t] = structuredClone(supabaseRides[t] ?? []);
+  sb.tables.ride_plans = [];
+  sb.tables.ride_plan_versions = [];
   sb.ids = [...NEW_IDS];
 }
 
@@ -521,7 +562,7 @@ function toolCall(name: string, args?: Record<string, unknown>) {
   return JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name, ...(args ? { arguments: args } : {}) } });
 }
 
-/** Every tool called through the Starkeep app in this file; the last test checks all 33. */
+/** Every tool called through the Starkeep app in this file; the last test checks all 42. */
 const called = new Set<string>();
 
 /** Calls a tool locally, or in the cloud as the holder of `token`. */
@@ -826,6 +867,169 @@ describe("ride analytics tools (AI-654): same text over the ride fixtures", () =
     const r = await parity("list_activities", { start_date: day(1), end_date: "yesterday" });
     expect(r.isError).toBe(true);
     expect(text(r)).toBe('list_activities failed: end_date must be a date (YYYY-MM-DD), got "yesterday".');
+  });
+});
+
+describe("ride plan tools (AI-895): same text on both backends, writes included", () => {
+  /** A section/repeat id draw: the counter in the first 12 hex digits, which defaultIdGenerator reads. */
+  const counterUuid = (n: number) => `${n.toString(16).padStart(8, "0")}-0000-4000-8000-000000000000`;
+  let sectionDraws = 0;
+
+  // The ride fixtures give both backends the same FTP (manual 250 W); the clock is pinned
+  // (Date only, frozen) so created_at is the same instant on both.
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    await seedRides();
+    // Plan ids: NEW_IDS in order on Starkeep, as the fake Supabase hands them out. Section and
+    // repeat ids: one counter, restarted before each backend's call (see bothBackends).
+    const planIds = [...NEW_IDS];
+    const original = crypto.randomUUID.bind(crypto);
+    vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
+      const stack = new Error().stack ?? "";
+      if (stack.includes("src/data/starkeep/ridePlans.ts")) return planIds.shift() as `${string}-${string}-${string}-${string}-${string}`;
+      if (stack.includes("src/ridePlans/ids.ts")) return counterUuid(++sectionDraws) as `${string}-${string}-${string}-${string}-${string}`;
+      return original();
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Calls one tool on Supabase, then on Starkeep, each over its own store as earlier calls left it; asserts the same reply. */
+  async function bothBackends(name: string, args?: Record<string, unknown>): Promise<ToolReply> {
+    const draws = sectionDraws;
+    const supabase = await callSupabase(name, args);
+    sectionDraws = draws;
+    const starkeep = await callStarkeep(name, args);
+    expect(text(starkeep)).toBe(text(supabase));
+    expect(!!starkeep.isError).toBe(!!supabase.isError);
+    return starkeep;
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const reply = (r: ToolReply): any => {
+    expect(r.isError, text(r)).toBeFalsy();
+    return JSON.parse(text(r));
+  };
+
+  const ZONE_4 = {
+    format: 1,
+    items: [
+      { type: "section", name: "Warmup: easy", duration_s: 120, power: { kind: "zone", zone: 1 } },
+      { type: "section", name: "Warmup: settle in", duration_s: 300, power: { kind: "zone", zone: 2 } },
+      { type: "section", name: "Warmup: build", duration_s: 120, power: { kind: "zone", zone: 3 } },
+      { type: "section", name: "Warmup: ease off", duration_s: 60, power: { kind: "zone", zone: 2 } },
+      { type: "section", name: "Warmup: get ready", duration_s: 60, power: { kind: "zone", zone: 1 } },
+      {
+        type: "repeat",
+        count: 7,
+        skip_last: 1,
+        items: [
+          { type: "section", name: "Effort", duration_s: 300, power: { kind: "zone", zone: 4 }, cue: "Settle in" },
+          { type: "section", name: "Rest", duration_s: 120, power: { kind: "zone", zone: 1 }, cadence: { min_rpm: 85, max_rpm: 95 } },
+        ],
+      },
+      { type: "section", name: "Cooldown", duration_s: 120, power: { kind: "zone", zone: 1 } },
+    ],
+  };
+  const SPIN = { format: 1, items: [{ type: "section", name: "Spin", duration_s: 1200, cadence: { min_rpm: 85, max_rpm: 95 } }] };
+
+  it("create_ride_plan and get_ride_plan", async () => {
+    const created = reply(await bothBackends("create_ride_plan", { name: "Zone 4 intervals", definition: ZONE_4 }));
+    expect(created).toMatchObject({ saved: true, plan_id: NEW_IDS[0], version: 1, change: "create", ftp_w: 250, total_s: 3600 });
+    expect(created.items[5].items[0].target.watts).toBe("228–264 W");
+    // Stored on both: Starkeep through its DataLayer, Supabase through src/data/supabase.ts.
+    expect(local().ride_plans!.map((r) => r.id)).toEqual([NEW_IDS[0]]);
+    expect(local().ride_plan_versions!.map((r) => r.id)).toEqual([`${NEW_IDS[0]}:1`]);
+    expect(sb.tables.ride_plan_versions!.map((r) => [r.plan_id, r.version])).toEqual([[NEW_IDS[0], 1]]);
+
+    const got = reply(await bothBackends("get_ride_plan", { plan_id: NEW_IDS[0] }));
+    const { saved: _saved, ...plan } = created;
+    expect(got).toEqual(plan);
+    expect(reply(await bothBackends("get_ride_plan", { plan_id: NEW_IDS[0], version: 1 }))).toEqual(plan);
+  });
+
+  it("create_ride_plan: a dry run and an invalid plan save nothing on either", async () => {
+    expect(reply(await bothBackends("create_ride_plan", { name: "Try", definition: SPIN, dry_run: true }))).toMatchObject({
+      saved: false,
+      plan_id: null,
+    });
+    const bad = await bothBackends("create_ride_plan", { name: "Bad", definition: { format: 1, items: [{ type: "section", duration_s: 0 }] } });
+    expect(text(bad)).toBe(
+      "create_ride_plan failed: the plan is not valid, so nothing was saved (1 problem):\n- section items[0]: duration_s must be at least 1",
+    );
+    expect(local().ride_plans ?? []).toEqual([]);
+    expect(sb.tables.ride_plans).toEqual([]);
+  });
+
+  it("edit_ride_plan: one op sets every rest to 90 s; a bad op and a conflict read the same", async () => {
+    const created = reply(await bothBackends("create_ride_plan", { name: "Zone 4 intervals", definition: ZONE_4 }));
+    const rest = created.items[5].items[1].id;
+    const edited = reply(
+      await bothBackends("edit_ride_plan", { plan_id: NEW_IDS[0], ops: [{ op: "update", id: rest, set: { duration_s: 90 } }], expected_version: 1 }),
+    );
+    expect(edited).toMatchObject({ saved: true, version: 2, change: "edit", total_s: 3420, total_time: "57:00" });
+
+    const badOp = await bothBackends("edit_ride_plan", { plan_id: NEW_IDS[0], ops: [{ op: "remove", id: "s_nope" }] });
+    expect(text(badOp)).toBe("edit_ride_plan failed: the edit is not valid, so nothing was saved (1 problem):\n- ops[0]: no section or repeat with id s_nope");
+
+    const stale = await bothBackends("edit_ride_plan", {
+      plan_id: NEW_IDS[0],
+      ops: [{ op: "update", id: rest, set: { duration_s: 60 } }],
+      expected_version: 1,
+    });
+    expect(text(stale)).toBe(
+      `edit_ride_plan failed: Ride plan ${NEW_IDS[0]} is at version 2, not 1: it changed since it was read. Read version 2 and apply the change to it.`,
+    );
+
+    // An insert draws a new section id on each backend: the same id on both.
+    const inserted = reply(
+      await bothBackends("edit_ride_plan", {
+        plan_id: NEW_IDS[0],
+        ops: [{ op: "insert", parent_id: null, index: 0, item: { type: "section", name: "Spin up", duration_s: 60 } }],
+        dry_run: true,
+      }),
+    );
+    expect(inserted).toMatchObject({ saved: false, version: 3, total_s: 3480 });
+    expect(local().ride_plan_versions!.map((r) => r.version).sort()).toEqual([1, 2]);
+    expect(sb.tables.ride_plan_versions!.map((r) => r.version).sort()).toEqual([1, 2]);
+  });
+
+  it("list_ride_plans, list_ride_plan_versions, copy, rename, restore and delete", async () => {
+    reply(await bothBackends("create_ride_plan", { name: "Zone 4 intervals", definition: ZONE_4 }));
+    vi.setSystemTime(Date.now() + 60_000);
+    reply(await bothBackends("create_ride_plan", { name: "Recovery spin", definition: SPIN }));
+
+    const { plans } = reply(await bothBackends("list_ride_plans"));
+    expect(plans.map((p: { plan_id: string; name: string; total_time: string }) => [p.plan_id, p.name, p.total_time])).toEqual([
+      [NEW_IDS[1], "Recovery spin", "20:00"],
+      [NEW_IDS[0], "Zone 4 intervals", "1:00:00"],
+    ]);
+
+    expect(reply(await bothBackends("rename_ride_plan", { plan_id: NEW_IDS[1], name: "Easy spin" }))).toMatchObject({ version: 2, change: "rename" });
+    expect(reply(await bothBackends("restore_ride_plan_version", { plan_id: NEW_IDS[1] }))).toMatchObject({
+      version: 3,
+      name: "Recovery spin",
+      change: "restore v1",
+    });
+    const { versions } = reply(await bothBackends("list_ride_plan_versions", { plan_id: NEW_IDS[1] }));
+    expect(versions.map((v: { version: number; change: string }) => [v.version, v.change])).toEqual([
+      [3, "restore v1"],
+      [2, "rename"],
+      [1, "create"],
+    ]);
+    expect(reply(await bothBackends("copy_ride_plan", { plan_id: NEW_IDS[1], version: 2 }))).toMatchObject({
+      plan_id: NEW_IDS[2],
+      name: "Easy spin (copy)",
+      change: `copy of ${NEW_IDS[1]} v2`,
+    });
+
+    const deleted = reply(await bothBackends("delete_ride_plan", { plan_id: NEW_IDS[1] }));
+    expect(deleted).toMatchObject({ deleted: true, versions_kept: 3 });
+    expect(reply(await bothBackends("list_ride_plans")).plans.map((p: { plan_id: string }) => p.plan_id)).toEqual([NEW_IDS[2], NEW_IDS[0]]);
+    expect(text(await bothBackends("get_ride_plan", { plan_id: NEW_IDS[1] }))).toBe(`Ride plan ${NEW_IDS[1]} not found`);
+    expect(text(await bothBackends("get_ride_plan", { plan_id: "Recovery spin" }))).toBe(
+      'get_ride_plan failed: expected a UUID for plan_id, got "Recovery spin".',
+    );
   });
 });
 
@@ -1198,14 +1402,14 @@ describe("cloud mode", () => {
 
 // Runs last (vitest runs a file's tests in order): every tool was exercised.
 describe("coverage", () => {
-  it("every one of the 33 tools in tools/list was called through the Starkeep app above", async () => {
+  it("every one of the 42 tools in tools/list was called through the Starkeep app above", async () => {
     const res = await app.request("/mcp", {
       method: "POST",
       headers: mcpHeaders(),
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
     const names = ((await res.json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
-    expect(names).toHaveLength(33);
+    expect(names).toHaveLength(42);
     expect(names.filter((n) => !called.has(n))).toEqual([]);
   });
 });
