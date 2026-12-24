@@ -27,6 +27,9 @@ const TABLE_NAMES = [
   "daily_training_load",
   "sync_state",
   "provider_credentials",
+  // Ride plans (supabase/migrations/20261224160135_ride_plans.sql).
+  "ride_plans",
+  "ride_plan_versions",
   // Starkeep-only.
   "app_meta",
 ];
@@ -46,6 +49,8 @@ const RIDE_ID_SCHEME: Record<string, { scheme: string; columns: string[] }> = {
   sync_state: { scheme: "<source>", columns: ["source"] },
   athlete_settings: { scheme: '"settings"', columns: [] },
   provider_credentials: { scheme: "<provider>", columns: ["provider"] },
+  // Stands in for unique (plan_id, version), written with ifAbsent (AI-894).
+  ride_plan_versions: { scheme: "<plan_id>:<version>", columns: ["plan_id", "version"] },
 };
 
 /**
@@ -75,7 +80,7 @@ describe("starkeep.manifest.json", () => {
     expect(m.infraRequirements.publicSharing).toBe(false);
   });
 
-  it("declares exactly the 16 tables", () => {
+  it("declares exactly the 18 tables", () => {
     const tableNames = result.manifest!.infraRequirements.appSpecificSyncable.tables.map((t) => t.name);
     expect([...tableNames].sort()).toEqual([...TABLE_NAMES].sort());
   });
@@ -98,7 +103,7 @@ describe("starkeep.manifest.json", () => {
 
   it("declares a nullable app-owned `archived_at` timestamp on the soft-delete tables", () => {
     const tables = result.manifest!.infraRequirements.appSpecificSyncable.tables;
-    for (const name of ["programs", "workout_days", "exercises"]) {
+    for (const name of ["programs", "workout_days", "exercises", "ride_plans"]) {
       const table = tables.find((t) => t.name === name);
       expect(table, name).toBeDefined();
       const col = table!.columns.find((c) => c.name === "archived_at");
@@ -163,6 +168,8 @@ describe("starkeep.manifest.json", () => {
       workout_day_exercise_scheme_history: [["workout_day_id", "exercise_id"]],
       sessions: [["performed_on"], ["workout_day_id"]],
       session_sets: [["session_id"], ["exercise_id"]],
+      ride_plans: [["created_at"]],
+      ride_plan_versions: [["plan_id", "version"]],
     });
   });
 
@@ -175,6 +182,19 @@ describe("starkeep.manifest.json", () => {
       const declared = tables.find((t) => t.name === name)!.columns.map((c) => c.name);
       for (const col of columns) expect(declared, `${name}.${col}`).toContain(col);
     }
+  });
+
+  it("declares ride_plan_versions with a not-null JSON-in-text definition and no soft delete", () => {
+    const table = result.manifest!.infraRequirements.appSpecificSyncable.tables.find((t) => t.name === "ride_plan_versions")!;
+    expect(table.columns.map((c) => [c.name, c.type, c.notNull ?? false])).toEqual([
+      ["id", "text", true],
+      ["plan_id", "text", true],
+      ["version", "integer", true],
+      ["name", "text", true],
+      ["definition", "text", true],
+      ["change", "text", true],
+      ["created_at", "timestamp", true],
+    ]);
   });
 
   it("keeps activity_streams' column named `values`, as a JSON-in-text array", () => {

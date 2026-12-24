@@ -1,5 +1,16 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { DEFAULT_ATHLETE_SETTINGS, assertListLimit, assertProviderPayloads, type DataLayer, type DayLookup, type ExternalActivityFilter } from "./DataLayer.js";
+import {
+  DEFAULT_ATHLETE_SETTINGS,
+  RidePlanConflictError,
+  assertListLimit,
+  assertProviderPayloads,
+  assertRidePlanContent,
+  assertRidePlanVersionNumber,
+  ridePlanNotFound,
+  type DataLayer,
+  type DayLookup,
+  type ExternalActivityFilter,
+} from "./DataLayer.js";
 import type {
   Exercise,
   WorkoutDay,
@@ -20,6 +31,9 @@ import type {
   DailyTrainingLoad,
   SyncState,
   SyncSource,
+  RidePlanVersion,
+  RidePlanCreateInput,
+  RidePlanVersionInput,
 } from "../types.js";
 import { getSupabase } from "./supabaseClient.js";
 import { seedWithClaim } from "./seed.js";
@@ -788,6 +802,155 @@ export async function upsertSyncState(
   return toSyncState(data as DbRow);
 }
 
+// ---------------------------------------------------------------------------
+// Ride plans (AI-894): supabase/migrations/20261224160135_ride_plans.sql.
+// ride_plans holds one row per plan (soft delete is the only update);
+// ride_plan_versions is append-only (select and insert grants only); the
+// security-invoker view ride_plan_heads is each live plan's latest version.
+// Like the strength functions these take a user's client and rely on RLS and
+// the auth.uid() defaults for user_id.
+// ---------------------------------------------------------------------------
+
+/**
+ * Plan ids are uuids, and Postgres rejects any other text in a uuid filter
+ * (22P02). An id that is not one names no plan, so the reads answer as for a
+ * missing plan instead of sending it.
+ */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isPlanId = (planId: string): boolean => typeof planId === "string" && UUID.test(planId);
+
+const RIDE_PLAN_VERSION_COLUMNS = "plan_id, version, name, definition, change, created_at";
+/** A version with its plan: the inner embed drops versions of a deleted plan. */
+const RIDE_PLAN_VERSION_WITH_PLAN = `${RIDE_PLAN_VERSION_COLUMNS}, ride_plans!inner(created_at, deleted_at)`;
+const RIDE_PLAN_HEAD_COLUMNS = `${RIDE_PLAN_VERSION_COLUMNS}, plan_created_at`;
+
+function toRidePlanVersion(r: DbRow, planCreatedAt?: string): RidePlanVersion {
+  const plan = r.ride_plans as DbRow | null | undefined;
+  return {
+    planId: r.plan_id as string,
+    version: Number(r.version),
+    name: r.name as string,
+    definition: r.definition,
+    change: r.change as string,
+    createdAt: r.created_at as string,
+    planCreatedAt: planCreatedAt ?? ((r.plan_created_at ?? plan?.created_at) as string),
+  };
+}
+
+/** The plan's latest version, or null when the plan is missing, deleted or has no version. */
+async function ridePlanHead(client: SupabaseClient, planId: string): Promise<RidePlanVersion | null> {
+  if (!isPlanId(planId)) return null;
+  const { data, error } = await client.from("ride_plan_heads").select(RIDE_PLAN_HEAD_COLUMNS).eq("plan_id", planId).maybeSingle();
+  if (error) throw error;
+  return data ? toRidePlanVersion(data as DbRow) : null;
+}
+
+export async function listRidePlans(client: SupabaseClient): Promise<RidePlanVersion[]> {
+  // plan_id breaks plan_created_at ties so consecutive pages neither skip nor repeat a row.
+  return readPages(
+    (from, to) =>
+      client
+        .from("ride_plan_heads")
+        .select(RIDE_PLAN_HEAD_COLUMNS)
+        .order("plan_created_at", { ascending: false })
+        .order("plan_id")
+        .range(from, to),
+    (r) => toRidePlanVersion(r),
+  );
+}
+
+export async function getRidePlan(client: SupabaseClient, planId: string, version?: number): Promise<RidePlanVersion | null> {
+  if (version === undefined) return ridePlanHead(client, planId);
+  assertRidePlanVersionNumber(version);
+  if (!isPlanId(planId)) return null;
+  const { data, error } = await client
+    .from("ride_plan_versions")
+    .select(RIDE_PLAN_VERSION_WITH_PLAN)
+    .eq("plan_id", planId)
+    .eq("version", version)
+    .is("ride_plans.deleted_at", null)
+    .maybeSingle();
+  if (error) throw error;
+  return data ? toRidePlanVersion(data as DbRow) : null;
+}
+
+export async function listRidePlanVersions(client: SupabaseClient, planId: string): Promise<RidePlanVersion[]> {
+  if (!isPlanId(planId)) return [];
+  return readPages(
+    (from, to) =>
+      client
+        .from("ride_plan_versions")
+        .select(RIDE_PLAN_VERSION_WITH_PLAN)
+        .eq("plan_id", planId)
+        .is("ride_plans.deleted_at", null)
+        .order("version", { ascending: false })
+        .range(from, to),
+    (r) => toRidePlanVersion(r),
+  );
+}
+
+/**
+ * Inserts the plan, then its version 1. No transaction (and, by decision, no
+ * RPC): a failure between the two leaves a plan with no version, which
+ * ride_plan_heads and every read here ignore.
+ */
+export async function createRidePlan(client: SupabaseClient, input: RidePlanCreateInput): Promise<RidePlanVersion> {
+  assertRidePlanContent(input);
+  const { data: plan, error: planError } = await client.from("ride_plans").insert({}).select("id, created_at").single();
+  if (planError) throw planError;
+  const { data, error } = await client
+    .from("ride_plan_versions")
+    .insert({ plan_id: plan.id, version: 1, name: input.name, definition: input.definition, change: input.change })
+    .select(RIDE_PLAN_VERSION_COLUMNS)
+    .single();
+  if (error) throw error;
+  return toRidePlanVersion(data as DbRow, plan.created_at as string);
+}
+
+/**
+ * Reads the plan's head (not found when missing, deleted or empty), refuses
+ * a stale or skipped `expectedVersion`, then inserts `expectedVersion + 1`.
+ * A concurrent save that lands between the read and the insert trips
+ * `unique (plan_id, version)` (23505), which is the same conflict.
+ */
+export async function addRidePlanVersion(client: SupabaseClient, input: RidePlanVersionInput): Promise<RidePlanVersion> {
+  assertRidePlanVersionNumber(input.expectedVersion, "expectedVersion");
+  assertRidePlanContent(input);
+  const head = await ridePlanHead(client, input.planId);
+  if (!head) throw ridePlanNotFound(input.planId);
+  if (head.version !== input.expectedVersion) throw new RidePlanConflictError(input.planId, head.version, input.expectedVersion);
+  const { data, error } = await client
+    .from("ride_plan_versions")
+    .insert({
+      plan_id: input.planId,
+      version: input.expectedVersion + 1,
+      name: input.name,
+      definition: input.definition,
+      change: input.change,
+    })
+    .select(RIDE_PLAN_VERSION_COLUMNS)
+    .single();
+  if (error) {
+    if (error.code === "23505") {
+      const now = await ridePlanHead(client, input.planId).catch(() => null);
+      throw new RidePlanConflictError(input.planId, now?.version ?? input.expectedVersion + 1, input.expectedVersion);
+    }
+    throw error;
+  }
+  return toRidePlanVersion(data as DbRow, head.planCreatedAt);
+}
+
+/** Soft delete. Only a live plan is stamped, so a second delete keeps the first deleted_at. */
+export async function deleteRidePlan(client: SupabaseClient, planId: string): Promise<void> {
+  if (!isPlanId(planId)) return;
+  const { error } = await client
+    .from("ride_plans")
+    .update({ deleted_at: new Date().toISOString() })
+    .eq("id", planId)
+    .is("deleted_at", null);
+  if (error) throw error;
+}
+
 const toSetEntry = (row: DbRow): SetEntry => ({
   setNumber: row.set_number as number,
   weight: Number(row.weight),
@@ -1114,6 +1277,12 @@ export function createSupabaseDataLayer(): DataLayer {
     listDailyTrainingLoad: (from, to) => listDailyTrainingLoad(supabase, from, to),
     upsertDailyTrainingLoad: (rows) => upsertDailyTrainingLoad(supabase, rows),
     listSyncState: () => listSyncState(supabase),
+    listRidePlans: () => listRidePlans(supabase),
+    getRidePlan: (planId, version) => getRidePlan(supabase, planId, version),
+    listRidePlanVersions: (planId) => listRidePlanVersions(supabase, planId),
+    createRidePlan: (input) => createRidePlan(supabase, input),
+    addRidePlanVersion: (input) => addRidePlanVersion(supabase, input),
+    deleteRidePlan: (planId) => deleteRidePlan(supabase, planId),
   };
   return db;
 }

@@ -1,4 +1,14 @@
-import { DEFAULT_ATHLETE_SETTINGS, assertListLimit, assertProviderPayloads, type DataLayer } from "./DataLayer";
+import {
+  DEFAULT_ATHLETE_SETTINGS,
+  RidePlanConflictError,
+  asStoredJson,
+  assertListLimit,
+  assertProviderPayloads,
+  assertRidePlanContent,
+  assertRidePlanVersionNumber,
+  ridePlanNotFound,
+  type DataLayer,
+} from "./DataLayer";
 import type {
   Exercise,
   WorkoutDay,
@@ -12,6 +22,7 @@ import type {
   FtpHistoryEntry,
   DailyTrainingLoad,
   SyncState,
+  RidePlanVersion,
 } from "../types";
 import type { RideFixtures } from "../rides/testing/fixtures";
 import { seedExercises, seedDays, seedSessions, seedWithClaim } from "./seed";
@@ -21,12 +32,21 @@ import { compareText, timestampMicros } from "../analysis/sqlSemantics";
 
 type StoredDay = Omit<WorkoutDay, "programName" | "isAvailable">;
 
+/** A mock ride plan: its versions oldest first, each stored once and never changed. */
+interface StoredRidePlan {
+  createdAt: string;
+  deletedAt: string | null;
+  versions: RidePlanVersion[];
+}
+
 /**
  * `seed: false` starts with no strength data. `rides` preloads every ride collection (activities
  * with their fixed ids, streams, weigh-ins, settings, FTP history, daily load and sync state);
  * without it the ride tables start empty, as before.
+ * `ridePlans` preloads ride plan versions (any versions of any plans; each
+ * plan's `planCreatedAt` is taken from its versions); without it there are none.
  */
-export function createMockDataLayer(opts?: { seed?: boolean; rides?: RideFixtures }): DataLayer {
+export function createMockDataLayer(opts?: { seed?: boolean; rides?: RideFixtures; ridePlans?: RidePlanVersion[] }): DataLayer {
   const useSeed = opts?.seed !== false;
   const exercises: Exercise[] = useSeed ? structuredClone(seedExercises) : [];
   const days: StoredDay[] = useSeed ? structuredClone(seedDays) : [];
@@ -57,6 +77,37 @@ export function createMockDataLayer(opts?: { seed?: boolean; rides?: RideFixture
     for (const d of rides.dailyLoad) trainingLoad.set(d.date, structuredClone(d));
     syncState.push(...structuredClone(rides.syncState));
   }
+  // Ride plans (AI-894): the semantics of supabase.ts over ride_plans,
+  // ride_plan_versions and the ride_plan_heads view. Versions are copied in
+  // and out, so a caller can never change a stored one.
+  const ridePlans = new Map<string, StoredRidePlan>();
+  for (const v of opts?.ridePlans ?? []) {
+    let plan = ridePlans.get(v.planId);
+    if (!plan) ridePlans.set(v.planId, (plan = { createdAt: v.planCreatedAt, deletedAt: null, versions: [] }));
+    if (plan.versions.some((x) => x.version === v.version)) throw new Error(`ridePlans seeds ${v.planId} version ${v.version} twice`);
+    plan.versions.push({ ...structuredClone(v), planCreatedAt: plan.createdAt });
+  }
+  for (const plan of ridePlans.values()) plan.versions.sort((a, b) => a.version - b.version);
+  /** A plan that reads can see: present, not deleted, with at least one version. */
+  const livePlan = (planId: string): StoredRidePlan | null => {
+    const plan = ridePlans.get(planId);
+    return plan && plan.deletedAt === null && plan.versions.length > 0 ? plan : null;
+  };
+  const headOf = (plan: StoredRidePlan) => plan.versions[plan.versions.length - 1];
+  const storeVersion = (planId: string, plan: StoredRidePlan, version: number, input: { name: string; definition: unknown; change: string }) => {
+    const row: RidePlanVersion = {
+      planId,
+      version,
+      name: input.name,
+      definition: asStoredJson(input.definition),
+      change: input.change,
+      createdAt: new Date().toISOString(),
+      planCreatedAt: plan.createdAt,
+    };
+    plan.versions.push(row);
+    return structuredClone(row);
+  };
+
   // Exact timestamptz instants (microseconds, bigint) that accept Postgres-style
   // literals such as "2026-11-01 10:00:00+00" and throw on garbage rather than
   // comparing NaN silently.
@@ -436,6 +487,49 @@ export function createMockDataLayer(opts?: { seed?: boolean; rides?: RideFixture
         .slice()
         .sort((a, b) => compareText(a.source, b.source))
         .map((s) => structuredClone(s));
+    },
+
+    async listRidePlans() {
+      const heads: RidePlanVersion[] = [];
+      for (const planId of ridePlans.keys()) {
+        const plan = livePlan(planId);
+        if (plan) heads.push(headOf(plan));
+      }
+      // supabase.ts: plan_created_at desc, then plan_id.
+      return heads
+        .sort((a, b) => byInstant(b.planCreatedAt, a.planCreatedAt) || (a.planId < b.planId ? -1 : a.planId > b.planId ? 1 : 0))
+        .map((v) => structuredClone(v));
+    },
+    async getRidePlan(planId, version) {
+      if (version !== undefined) assertRidePlanVersionNumber(version);
+      const plan = livePlan(planId);
+      if (!plan) return null;
+      const found = version === undefined ? headOf(plan) : plan.versions.find((v) => v.version === version);
+      return found ? structuredClone(found) : null;
+    },
+    async listRidePlanVersions(planId) {
+      const plan = livePlan(planId);
+      return plan ? plan.versions.slice().reverse().map((v) => structuredClone(v)) : [];
+    },
+    async createRidePlan(input) {
+      assertRidePlanContent(input);
+      const planId = nextId("plan");
+      const plan: StoredRidePlan = { createdAt: new Date().toISOString(), deletedAt: null, versions: [] };
+      ridePlans.set(planId, plan);
+      return storeVersion(planId, plan, 1, input);
+    },
+    async addRidePlanVersion(input) {
+      assertRidePlanVersionNumber(input.expectedVersion, "expectedVersion");
+      assertRidePlanContent(input);
+      const plan = livePlan(input.planId);
+      if (!plan) throw ridePlanNotFound(input.planId);
+      const current = headOf(plan).version;
+      if (current !== input.expectedVersion) throw new RidePlanConflictError(input.planId, current, input.expectedVersion);
+      return storeVersion(input.planId, plan, input.expectedVersion + 1, input);
+    },
+    async deleteRidePlan(planId) {
+      const plan = ridePlans.get(planId);
+      if (plan && plan.deletedAt === null) plan.deletedAt = new Date().toISOString();
     },
   };
   return db;

@@ -169,7 +169,7 @@ both.
    inside a registered folder for a `starkeep.manifest.json`.
 6. On the **Exercise** card, click **Install**. The dialog says "Exercise
    asks for access to these files. No file-type grants requested." and lists
-   no tables: the app's sixteen app-private tables are not shown there
+   no tables: the app's eighteen app-private tables are not shown there
    (starkeep-core #142 tracks the dialog). Click **Approve & Install**.
    This writes the app credential to `~/.starkeep/app-creds/exercise.json`.
 7. Click **Start Exercise**, then **Open Exercise ↗**. The MCP screen
@@ -373,7 +373,7 @@ outside this machine is touched, and CI does not run the suite.
 
 Every application table from `supabase/migrations/` except the dropped ones below is declared under
 `infraRequirements.appSpecificSyncable.tables`, plus the Starkeep-only
-`app_meta`: sixteen in all, pinned by
+`app_meta`: eighteen in all, pinned by
 `starkeep/manifest.test.ts`. Locally each one becomes `exercise_syncable_<name>`. Table and
 column names are unchanged, except that soft delete's `deleted_at` becomes
 `archived_at` (below), and the ride tables that Supabase keys on `user_id`
@@ -677,6 +677,45 @@ browser never has. Without it a row decrypts to nothing.
 | | `revoked_at` | timestamptz | timestamp |
 | | `created_at` | timestamptz not null default now() | timestamp nn |
 
+### Ride plan tables
+
+The two tables of `supabase/migrations/20261224160135_ride_plans.sql` (AI-894,
+epic AI-892). Supabase's `ride_plan_heads` view has no counterpart: the
+DataLayer (`src/data/starkeep/ridePlans.ts`) computes each plan's latest
+version in memory. The substitutions above apply, plus:
+
+- `ride_plans.deleted_at` becomes the app's `archived_at`, as on the strength
+  tables. Archiving a plan is its only update.
+- `ride_plan_versions` is append-only: nothing PATCHes or DELETEs a row.
+  Its id is deterministic, standing in for `unique (plan_id, version)`, and
+  each version is written with `ifAbsent`, so a second writer of the same
+  version writes nothing and gets `RidePlanConflictError`. A version id the
+  sync runtime tombstoned is skipped: the save takes the next version number.
+- Version conflicts are detected only within one local store; concurrent
+  offline edits on two devices can lose one edit when they sync. Both devices
+  write the same `<plan_id>:<version>` id, so the two rows collapse into one.
+  This is accepted (AI-894): one row per version number is preferred over two
+  rows with the same number.
+
+
+| Table | Id | Replaces Supabase |
+| --- | --- | --- |
+| `ride_plans` | random (`crypto.randomUUID()`) | `id uuid default gen_random_uuid()` |
+| `ride_plan_versions` | `ride_plan_versions.id` = `<plan_id>:<version>` | `unique (plan_id, version)` |
+
+| Table | Column | Supabase type | Manifest type |
+| --- | --- | --- | --- |
+| `ride_plans` | `id` | uuid PK | text PK nn |
+| | `created_at` | timestamptz not null default now() | timestamp nn |
+| | `archived_at` (Supabase `deleted_at`) | timestamptz | timestamp, nullable, app-managed |
+| `ride_plan_versions` | `id` | uuid PK | text PK nn (`<plan_id>:<version>`) |
+| | `plan_id` | uuid not null → ride_plans | text nn |
+| | `version` | integer not null, check >= 1 | integer nn |
+| | `name` | text not null, check 1 to 80 characters | text nn |
+| | `definition` | jsonb not null | text nn (JSON) |
+| | `change` | text not null | text nn |
+| | `created_at` | timestamptz not null default now() | timestamp nn |
+
 ### Indexes
 
 Declared per table under `indexes` (authoring guide §6), one per filter or
@@ -702,3 +741,5 @@ sort direction: `external_activities (user_id, started_at desc)` becomes
 | `sessions` | `(workout_day_id)` | a day's sessions (AI-609) |
 | `session_sets` | `(session_id)` | a session's sets (AI-609) |
 | `session_sets` | `(exercise_id)` | an exercise's sets across sessions (AI-609) |
+| `ride_plans` | `(created_at)` | the plan library, newest first (AI-894) |
+| `ride_plan_versions` | `(plan_id, version)` | a plan's versions and its latest (AI-894) |

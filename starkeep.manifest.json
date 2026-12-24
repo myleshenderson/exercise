@@ -263,6 +263,32 @@
           ]
         },
         {
+          "name": "ride_plans",
+          "columns": [
+            { "name": "id", "type": "text", "primaryKey": true, "notNull": true },
+            { "name": "created_at", "type": "timestamp", "notNull": true },
+            { "name": "archived_at", "type": "timestamp" }
+          ],
+          "indexes": [
+            { "columns": ["created_at"] }
+          ]
+        },
+        {
+          "name": "ride_plan_versions",
+          "columns": [
+            { "name": "id", "type": "text", "primaryKey": true, "notNull": true },
+            { "name": "plan_id", "type": "text", "notNull": true },
+            { "name": "version", "type": "integer", "notNull": true },
+            { "name": "name", "type": "text", "notNull": true },
+            { "name": "definition", "type": "text", "notNull": true },
+            { "name": "change", "type": "text", "notNull": true },
+            { "name": "created_at", "type": "timestamp", "notNull": true }
+          ],
+          "indexes": [
+            { "columns": ["plan_id", "version"] }
+          ]
+        },
+        {
           "name": "app_meta",
           "columns": [
             { "name": "id", "type": "text", "primaryKey": true, "notNull": true },
