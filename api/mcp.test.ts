@@ -562,10 +562,8 @@ describe("api/mcp handler", () => {
     expect(response.status).toBe(405);
   });
 
-  it("lists tools with no Authorization header at all, since listing doesn't need a user identity", async () => {
-    const client = new Client({ name: "test-client", version: "0.0.1" });
-    const transport = new StreamableHTTPClientTransport(baseUrl);
-    await client.connect(transport);
+  it("lists every tool for a /mcp-login bearer token", async () => {
+    const client = await connectAs("token-a");
 
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
@@ -607,28 +605,41 @@ describe("api/mcp handler", () => {
     await client.close();
   });
 
-  it("rejects a tool call with a missing bearer token via a clear MCP-level error, not a stack trace or empty result", async () => {
-    const client = new Client({ name: "test-client", version: "0.0.1" });
-    const transport = new StreamableHTTPClientTransport(baseUrl);
-    await client.connect(transport);
+  // AI-890: the 401 and its resource_metadata pointer are what start OAuth in
+  // claude.ai, so they come before the MCP SDK runs, initialize included.
+  async function initializeWith(headers: Record<string, string>): Promise<Response> {
+    return fetch(baseUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } },
+      }),
+    });
+  }
 
-    const result = await client.callTool({ name: "weekly_volume", arguments: {} });
-
-    expect(result.isError).toBe(true);
-    expect(result.content).toEqual([{ type: "text", text: expect.stringContaining("Missing bearer token") }]);
-
-    await client.close();
+  it("answers initialize with no Authorization header with a 401 pointing at the protected resource metadata", async () => {
+    const response = await initializeWith({});
+    expect(response.status).toBe(401);
+    expect(response.headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${baseUrl.origin}/.well-known/oauth-protected-resource/api/mcp"`,
+    );
+    expect(await response.json()).toMatchObject({ error: "unauthorized", error_description: expect.stringContaining("Missing bearer token") });
   });
 
-  it("rejects a tool call with an invalid bearer token via a clear MCP-level error", async () => {
-    const client = await connectAs("not-a-real-token");
+  it("answers an unknown bearer token with a 401 invalid_token challenge", async () => {
+    const response = await initializeWith({ Authorization: "Bearer not-a-real-token" });
+    expect(response.status).toBe(401);
+    const challenge = response.headers.get("www-authenticate") ?? "";
+    expect(challenge).toContain(`resource_metadata="${baseUrl.origin}/.well-known/oauth-protected-resource/api/mcp"`);
+    expect(challenge).toContain('error="invalid_token"');
+  });
 
-    const result = await client.callTool({ name: "training_gaps", arguments: {} });
-
-    expect(result.isError).toBe(true);
-    expect(result.content).toEqual([{ type: "text", text: expect.stringContaining("Invalid bearer token") }]);
-
-    await client.close();
+  it("a client SDK without OAuth sees the 401 as an error, not a session", async () => {
+    const client = new Client({ name: "test-client", version: "0.0.1" });
+    await expect(client.connect(new StreamableHTTPClientTransport(baseUrl))).rejects.toThrow();
   });
 
   it("two different logged-in users each see only their own data through the same route", async () => {
@@ -2096,13 +2107,9 @@ describe("api/mcp handler", () => {
       await clientB.close();
     });
 
-    it("a ride tool with an invalid bearer token is the identity error, with no table read", async () => {
-      const client = await connectAs("not-a-real-token");
-      const result = await client.callTool({ name: "training_load", arguments: {} });
-      expect(result.isError).toBe(true);
-      expect(result.content).toEqual([{ type: "text", text: expect.stringContaining("Invalid bearer token") }]);
+    it("a ride tool with an invalid bearer token is refused with a 401, with no table read", async () => {
+      await expect(connectAs("not-a-real-token")).rejects.toThrow();
       expect(tableReads.filter((r) => (RIDE_TABLES as readonly string[]).includes(r.table))).toEqual([]);
-      await client.close();
     });
 
     it("a failing table read is a '<tool> failed:' tool error", async () => {

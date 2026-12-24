@@ -22,6 +22,49 @@ interface SessionRow {
   id: string;
   user_id: string;
   refresh_token: string;
+  client_id?: string | null;
+}
+
+export type BearerCheck =
+  | { ok: true }
+  | { ok: false; status: 401; error?: "invalid_token"; description: string }
+  | { ok: false; status: 503; description: string };
+
+/**
+ * The HTTP-level gate api/mcp.ts applies to every request before the MCP SDK
+ * runs (AI-890): a missing, unknown, revoked or expired token, or an OAuth
+ * access token issued for another resource, gets a 401 so the client starts
+ * (or refreshes) OAuth. A plain lookup, no Supabase refresh: resolveIdentity
+ * still rotates the stored refresh token lazily, on the first tool call.
+ *
+ * /mcp-login tokens have no access_expires_at or resource and pass as before.
+ */
+export async function checkBearer(
+  bearerToken: string | undefined,
+  resourceUrl: string,
+  client: Pick<SupabaseClient, "from">,
+): Promise<BearerCheck> {
+  if (!bearerToken) {
+    return { ok: false, status: 401, description: "Missing bearer token. Connect with OAuth, or create a token at /mcp-login." };
+  }
+  const { data, error } = await client
+    .from("mcp_sessions")
+    .select("id, resource, access_expires_at")
+    .eq("token", sha256Hex(bearerToken))
+    .maybeSingle();
+  if (error) {
+    console.error("mcp_sessions lookup failed", error);
+    return { ok: false, status: 503, description: "Could not verify your session right now. Please try again." };
+  }
+  const row = data as { id: string; resource?: string | null; access_expires_at?: string | null } | null;
+  if (!row) return { ok: false, status: 401, error: "invalid_token", description: "The token is invalid or was revoked." };
+  if (row.access_expires_at && Date.parse(row.access_expires_at) <= Date.now()) {
+    return { ok: false, status: 401, error: "invalid_token", description: "The access token has expired." };
+  }
+  if (row.resource && row.resource !== resourceUrl) {
+    return { ok: false, status: 401, error: "invalid_token", description: "The access token was issued for another resource." };
+  }
+  return { ok: true };
 }
 
 const REMINT_HINT = "Please re-mint a token from /mcp-login.";
@@ -41,7 +84,7 @@ async function fetchSessionRow(
 ): Promise<{ row: SessionRow | null; error: unknown }> {
   const { data, error } = await client
     .from("mcp_sessions")
-    .select("id, user_id, refresh_token")
+    .select("id, user_id, refresh_token, client_id")
     .eq("token", sha256Hex(bearerToken))
     .maybeSingle();
   return { row: (data as SessionRow | null) ?? null, error };
@@ -68,6 +111,17 @@ export async function resolveIdentity(bearerToken: string | undefined, deps: Aut
     return { ok: false, error: `Invalid bearer token. ${REMINT_HINT}` };
   }
 
+  // An OAuth grant whose Supabase session died (session timeout, sign-out
+  // everywhere, reuse detection) can never recover: drop the row, so the next
+  // request is a 401 and the next refresh an invalid_grant, and the client
+  // (claude.ai) asks the user to reconnect instead of failing every tool call.
+  const expired = async (): Promise<IdentityResult> => {
+    if (!row.client_id) return SESSION_EXPIRED;
+    const { error } = await deps.client.from("mcp_sessions").delete().eq("id", row.id);
+    if (error) console.error("mcp_sessions delete of an expired OAuth grant failed", error);
+    return { ok: false, error: "This connection has expired. Reconnect it from your MCP client to sign in again." };
+  };
+
   let current = row;
   for (let attempt = 1; attempt <= MAX_REFRESH_ATTEMPTS; attempt++) {
     const { data: refreshed, error: refreshError } = await deps.authClient.auth.refreshSession({
@@ -75,13 +129,13 @@ export async function resolveIdentity(bearerToken: string | undefined, deps: Aut
     });
 
     if (refreshError || !refreshed.session) {
-      if (attempt === MAX_REFRESH_ATTEMPTS) return SESSION_EXPIRED;
+      if (attempt === MAX_REFRESH_ATTEMPTS) return expired();
 
       // The exchange may have failed because a concurrent call for this same session
       // already consumed this refresh_token and rotated it — re-read the row and, if
       // someone else's rotation landed, retry with their value instead of failing.
       const { row: latest, error: refetchError } = await fetchSessionRow(bearerToken, deps.client);
-      if (refetchError || !latest || latest.refresh_token === current.refresh_token) return SESSION_EXPIRED;
+      if (refetchError || !latest || latest.refresh_token === current.refresh_token) return expired();
       current = latest;
       continue;
     }
@@ -98,5 +152,5 @@ export async function resolveIdentity(bearerToken: string | undefined, deps: Aut
     return { ok: true, userId: current.user_id, accessToken: refreshed.session.access_token };
   }
 
-  return SESSION_EXPIRED;
+  return expired();
 }

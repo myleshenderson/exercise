@@ -22,7 +22,7 @@ export function sha256Hex(input: string): string {
 
 export type MintResult = { ok: true; token: string } | { ok: false; status: number; error: string };
 
-interface MintDeps {
+export interface MintDeps {
   // Never call .auth.verifyOtp() (or any other session-establishing auth method) on
   // this client — see AuthDeps in mcp-auth.ts. getUser(accessToken) is stateless and
   // doesn't mutate the ambient session, so it's safe alongside the mcp_sessions
@@ -41,7 +41,7 @@ interface MintDeps {
 // cross-tab sync, or a fresh sign-in/re-auth on the same account. admin.generateLink
 // doesn't send an email or touch the caller's existing session; verifyOtp redeems it
 // server-side into a fresh, unrelated access/refresh token pair.
-async function mintIndependentRefreshToken(
+export async function mintIndependentRefreshToken(
   email: string,
   deps: MintDeps,
 ): Promise<{ ok: true; refreshToken: string } | { ok: false }> {

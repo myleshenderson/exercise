@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { signInAddress } from "@starkeep/app-client/session-cookies";
 import { baseUrl, isStarkeepBackend, STARKEEP_APP_ID } from "./backend";
+import { isOAuthAuthorizePath, savePendingAuthorize } from "./oauthPending";
 import { loadSupabase } from "./supabase";
 
 export default function Login() {
@@ -43,6 +44,8 @@ function SupabaseLogin() {
     setSending(true);
     setError(null);
     try {
+      // Signing in to approve an MCP client: keep its request for after the magic link.
+      if (isOAuthAuthorizePath(window.location.pathname)) savePendingAuthorize(window.location.href);
       const { error } = await (await loadSupabase()).auth.signInWithOtp({ email });
       if (error) setError(error.message);
       else setSent(true);
