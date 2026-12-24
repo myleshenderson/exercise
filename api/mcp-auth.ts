@@ -22,6 +22,7 @@ interface SessionRow {
   id: string;
   user_id: string;
   refresh_token: string;
+  client_id?: string | null;
 }
 
 export type BearerCheck =
@@ -83,7 +84,7 @@ async function fetchSessionRow(
 ): Promise<{ row: SessionRow | null; error: unknown }> {
   const { data, error } = await client
     .from("mcp_sessions")
-    .select("id, user_id, refresh_token")
+    .select("id, user_id, refresh_token, client_id")
     .eq("token", sha256Hex(bearerToken))
     .maybeSingle();
   return { row: (data as SessionRow | null) ?? null, error };
@@ -110,6 +111,17 @@ export async function resolveIdentity(bearerToken: string | undefined, deps: Aut
     return { ok: false, error: `Invalid bearer token. ${REMINT_HINT}` };
   }
 
+  // An OAuth grant whose Supabase session died (session timeout, sign-out
+  // everywhere, reuse detection) can never recover: drop the row, so the next
+  // request is a 401 and the next refresh an invalid_grant, and the client
+  // (claude.ai) asks the user to reconnect instead of failing every tool call.
+  const expired = async (): Promise<IdentityResult> => {
+    if (!row.client_id) return SESSION_EXPIRED;
+    const { error } = await deps.client.from("mcp_sessions").delete().eq("id", row.id);
+    if (error) console.error("mcp_sessions delete of an expired OAuth grant failed", error);
+    return { ok: false, error: "This connection has expired. Reconnect it from your MCP client to sign in again." };
+  };
+
   let current = row;
   for (let attempt = 1; attempt <= MAX_REFRESH_ATTEMPTS; attempt++) {
     const { data: refreshed, error: refreshError } = await deps.authClient.auth.refreshSession({
@@ -117,13 +129,13 @@ export async function resolveIdentity(bearerToken: string | undefined, deps: Aut
     });
 
     if (refreshError || !refreshed.session) {
-      if (attempt === MAX_REFRESH_ATTEMPTS) return SESSION_EXPIRED;
+      if (attempt === MAX_REFRESH_ATTEMPTS) return expired();
 
       // The exchange may have failed because a concurrent call for this same session
       // already consumed this refresh_token and rotated it — re-read the row and, if
       // someone else's rotation landed, retry with their value instead of failing.
       const { row: latest, error: refetchError } = await fetchSessionRow(bearerToken, deps.client);
-      if (refetchError || !latest || latest.refresh_token === current.refresh_token) return SESSION_EXPIRED;
+      if (refetchError || !latest || latest.refresh_token === current.refresh_token) return expired();
       current = latest;
       continue;
     }
@@ -140,5 +152,5 @@ export async function resolveIdentity(bearerToken: string | undefined, deps: Aut
     return { ok: true, userId: current.user_id, accessToken: refreshed.session.access_token };
   }
 
-  return SESSION_EXPIRED;
+  return expired();
 }

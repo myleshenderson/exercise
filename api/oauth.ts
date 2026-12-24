@@ -116,7 +116,9 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
       }
       case "token": {
         if (req.method !== "POST") return methodNotAllowed(res, "POST");
-        return send(res, await tokenRequest(stringFields(bodyObject(req)), serviceClient()), true);
+        // Two clients: verifyOtp in the mint swaps authClient's ambient session
+        // (see MintDeps in mcp-login.ts), which must never reach the service-role writes.
+        return send(res, await tokenRequest(stringFields(bodyObject(req)), { client: serviceClient(), authClient: serviceClient() }), true);
       }
       case "describe": {
         if (req.method !== "GET") return methodNotAllowed(res, "GET");
@@ -128,13 +130,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse): 
         const body = bodyObject(req);
         const accessToken = typeof body?.access_token === "string" ? body.access_token : "";
         const params = stringFields(body?.params && typeof body.params === "object" ? (body.params as Record<string, unknown>) : null);
-        // Two clients: verifyOtp in the mint swaps authClient's ambient session
-        // (see MintDeps in mcp-login.ts), which must never reach the service-role writes.
-        return send(
-          res,
-          await approveAuthorization({ accessToken, params }, origin, { client: serviceClient(), authClient: serviceClient() }),
-          false,
-        );
+        return send(res, await approveAuthorization({ accessToken, params }, origin, serviceClient()), false);
       }
       default:
         res.statusCode = 404;

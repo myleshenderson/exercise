@@ -327,37 +327,34 @@ export async function describeAuthorization(params: AuthorizeParams, origin: str
 }
 
 /**
- * The signed-in user allowed the client: mint an independent Supabase session
- * for the grant (as /mcp-login does) and an authorization code for it.
+ * The signed-in user allowed the client: issue an authorization code. The
+ * grant's Supabase session is minted only when the code is redeemed (see
+ * tokenRequest), so an abandoned or failed exchange leaves no live session.
  */
 export async function approveAuthorization(
   input: { accessToken: string; params: AuthorizeParams },
   origin: string,
-  deps: MintDeps,
+  client: Pick<SupabaseClient, "auth" | "from">,
 ): Promise<OAuthResult> {
   if (!input.accessToken) return oauthError(401, "login_required", "Sign in first.");
-  const check = await checkAuthorize(input.params, origin, deps.client);
+  const check = await checkAuthorize(input.params, origin, client);
   if (check.kind === "fatal") return oauthError(400, check.error, check.description);
   if (check.kind === "redirect") return { status: 200, body: { redirect: check.url } };
 
-  const { data, error: userError } = await deps.client.auth.getUser(input.accessToken);
+  const { data, error: userError } = await client.auth.getUser(input.accessToken);
   if (userError || !data.user?.email) return oauthError(401, "login_required", "Your session has expired. Sign in again.");
 
-  const minted = await mintIndependentRefreshToken(data.user.email, deps);
-  if (!minted.ok) return oauthError(500, "server_error", "Could not create the connection. Please try again.");
-
   // Opportunistic cleanup; a failure here never blocks the grant.
-  await deps.client.from("oauth_codes").delete().lt("expires_at", new Date().toISOString());
+  await client.from("oauth_codes").delete().lt("expires_at", new Date().toISOString());
 
   const code = generateOpaqueToken();
-  const { error: insertError } = await deps.client.from("oauth_codes").insert({
+  const { error: insertError } = await client.from("oauth_codes").insert({
     code: sha256Hex(code),
     client_id: check.client.client_id,
     user_id: data.user.id,
     redirect_uri: check.redirectUri,
     code_challenge: check.challenge,
     resource: check.resource,
-    refresh_token: minted.refreshToken,
     expires_at: new Date(Date.now() + CODE_TTL_S * 1000).toISOString(),
   });
   if (insertError) {
@@ -377,7 +374,6 @@ interface CodeRow {
   redirect_uri: string;
   code_challenge: string;
   resource: string;
-  refresh_token: string;
   expires_at: string;
 }
 
@@ -403,7 +399,13 @@ function tokenResponse(t: { access: string; refresh: string }): OAuthResult {
 
 const invalidGrant = (description: string) => oauthError(400, "invalid_grant", description, NO_STORE);
 
-export async function tokenRequest(form: Record<string, string | undefined>, db: Db): Promise<OAuthResult> {
+/**
+ * deps.client is the service-role client for every table write; deps.authClient
+ * only redeems the magic link that mints the grant's Supabase session (see
+ * MintDeps in mcp-login.ts for why the two must be separate instances).
+ */
+export async function tokenRequest(form: Record<string, string | undefined>, deps: MintDeps): Promise<OAuthResult> {
+  const db = deps.client;
   const clientId = form.client_id;
   if (form.grant_type === "authorization_code") {
     const { code, code_verifier: verifier } = form;
@@ -415,7 +417,7 @@ export async function tokenRequest(form: Record<string, string | undefined>, db:
       .from("oauth_codes")
       .delete()
       .eq("code", sha256Hex(code))
-      .select("client_id, user_id, redirect_uri, code_challenge, resource, refresh_token, expires_at");
+      .select("client_id, user_id, redirect_uri, code_challenge, resource, expires_at");
     if (error) {
       console.error("oauth_codes redeem failed", error);
       return oauthError(500, "server_error", "Could not redeem the code.", NO_STORE);
@@ -434,11 +436,18 @@ export async function tokenRequest(form: Record<string, string | undefined>, db:
       return oauthError(400, "invalid_target", `resource must be ${row.resource}.`, NO_STORE);
     }
 
+    // Every check passed: only now mint the independent Supabase session the
+    // grant resolves tool calls with, as /mcp-login does for a bearer token.
+    const { data: owner, error: ownerError } = await db.auth.admin.getUserById(row.user_id);
+    if (ownerError || !owner.user?.email) return invalidGrant("The account behind this code no longer exists.");
+    const minted = await mintIndependentRefreshToken(owner.user.email, deps);
+    if (!minted.ok) return oauthError(500, "server_error", "Could not issue tokens.", NO_STORE);
+
     const t = issueTokens();
     const { error: insertError } = await db.from("mcp_sessions").insert({
       user_id: row.user_id,
       token: sha256Hex(t.access),
-      refresh_token: row.refresh_token,
+      refresh_token: minted.refreshToken,
       client_id: row.client_id,
       resource: row.resource,
       access_expires_at: t.expiresAt,

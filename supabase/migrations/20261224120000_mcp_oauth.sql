@@ -18,8 +18,8 @@ create table oauth_clients (
 
 -- Authorization codes between the consent screen (api/oauth/approve) and the
 -- token endpoint. Single use: the token endpoint deletes the row as it redeems
--- it. refresh_token is the independent Supabase refresh token minted at
--- approval, which moves to the mcp_sessions row on redemption.
+-- it, and only then mints the grant's Supabase session, so an abandoned code
+-- holds no credential.
 create table oauth_codes (
   code text primary key,
   client_id text not null references oauth_clients (client_id) on delete cascade,
@@ -27,7 +27,6 @@ create table oauth_codes (
   redirect_uri text not null,
   code_challenge text not null,
   resource text not null,
-  refresh_token text not null,
   expires_at timestamptz not null,
   created_at timestamptz not null default now()
 );

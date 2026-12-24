@@ -121,6 +121,10 @@ function makeClient(_url: string, _key: string, options?: any) {
       },
       admin: {
         generateLink: async ({ email }: { email: string }) => ({ data: { properties: { hashed_token: `link-${email}` } }, error: null }),
+        getUserById: async (id: string) => {
+          const u = [...browserSessions.values()].find((x) => x.id === id);
+          return u ? { data: { user: u }, error: null } : { data: { user: null }, error: { message: "User not found" } };
+        },
       },
       verifyOtp: async ({ token_hash }: { token_hash: string }) => {
         const userId = users.get(token_hash.replace(/^link-/, ""));
@@ -373,6 +377,39 @@ describe("MCP OAuth, end to end with the SDK's OAuth client", () => {
     await client.close();
   });
 
+  it("drops a grant whose Supabase session died, so the client is sent back through OAuth", async () => {
+    const provider = new ClaudeLikeProvider();
+    const client = await connectWithOAuth(provider);
+    liveRefresh.clear(); // e.g. "sign out everywhere" in Supabase
+    const result = await client.callTool({ name: "weekly_volume", arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("Reconnect");
+    expect(tables.mcp_sessions.filter((r) => r.client_id)).toEqual([]);
+
+    const next = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${provider.saved!.access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(next.status).toBe(401);
+    const refreshed = await postForm("/api/oauth/token", {
+      grant_type: "refresh_token",
+      refresh_token: provider.saved!.refresh_token!,
+      client_id: provider.client!.client_id,
+    });
+    expect(await refreshed.json()).toMatchObject({ error: "invalid_grant" });
+    await client.close();
+  });
+
+  it("mints the grant's Supabase session only when the code is redeemed", async () => {
+    const provider = new ClaudeLikeProvider();
+    const first = new StreamableHTTPClientTransport(mcpUrl, { authProvider: provider });
+    await expect(new Client({ name: "claude", version: "1" }).connect(first)).rejects.toThrow(UnauthorizedError);
+    await consent(provider.authorizationUrl!);
+    expect(liveRefresh.size).toBe(0);
+    expect(tables.oauth_codes[0]).not.toHaveProperty("refresh_token");
+  });
+
   it("supports Claude Code's loopback redirect on any port", async () => {
     const provider = new ClaudeLikeProvider("http://localhost:3118/callback");
     const first = new StreamableHTTPClientTransport(mcpUrl, { authProvider: provider });
@@ -555,5 +592,23 @@ describe("registration and authorization checks", () => {
     });
     expect(res.status).toBe(401);
     expect(res.headers.get("www-authenticate")).toContain('error="invalid_token"');
+  });
+});
+
+describe("vercel.json", () => {
+  it("routes the OAuth paths before the SPA catch-all and forbids framing the consent page", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const config = JSON.parse(await readFile(`${process.cwd()}/vercel.json`, "utf8")) as {
+      rewrites: { source: string; destination: string }[];
+      headers: { source: string; headers: { key: string; value: string }[] }[];
+    };
+    const sources = config.rewrites.map((r) => r.source);
+    expect(sources.at(-1)).toBe("/(.*)");
+    for (const s of ["/.well-known/oauth-protected-resource/:path*", "/.well-known/oauth-authorization-server", "/api/oauth/:op"]) {
+      expect(sources.indexOf(s)).toBeGreaterThanOrEqual(0);
+    }
+    const consent = config.headers.find((h) => h.source === "/oauth/authorize")!.headers;
+    expect(consent).toContainEqual({ key: "X-Frame-Options", value: "DENY" });
+    expect(consent).toContainEqual({ key: "Content-Security-Policy", value: "frame-ancestors 'none'" });
   });
 });
