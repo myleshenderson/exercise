@@ -1,11 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { db } from "../data";
-import type { Session, WorkoutDay } from "../types";
-import { formatSessionDate } from "../lib/date";
+import { sessionCompletesDay } from "../data/DataLayer";
+import type { RidePlanVersion, Session, WorkoutDay } from "../types";
+import { formatSessionDate, localDateString } from "../lib/date";
 import ThisWeekStrip from "../rides/ThisWeekStrip";
+import { ZoneProfileStrip } from "../rides/components";
+import { parsePlan } from "../rides/components/ridePlanText";
+import { fetchRidePlans } from "./ridePlanLookup";
 
-const today = () => new Date().toISOString().slice(0, 10);
+// Local, not UTC (AI-900): the ride timer saves a finished ride under the local date.
+const today = () => localDateString();
 
 export default function Home() {
   const [days, setDays] = useState<WorkoutDay[]>([]);
@@ -13,12 +18,16 @@ export default function Home() {
   const [sessionForDate, setSessionForDate] = useState<Record<string, Session | null>>({});
   const [date, setDate] = useState(today());
   const [expandedPrograms, setExpandedPrograms] = useState<Record<string, boolean>>({});
+  // AI-900: each ride day's plan (its head), keyed by plan id; null when the plan is gone, absent while loading or after a failed read.
+  const [ridePlans, setRidePlans] = useState<Record<string, RidePlanVersion | null>>({});
   const navigate = useNavigate();
 
   useEffect(() => {
     (async () => {
       const ds = await db.getWorkoutDays();
       setDays(ds);
+      const rideRefs = ds.flatMap((d) => (d.ridePlanId ? [{ planId: d.ridePlanId }] : []));
+      if (rideRefs.length > 0) setRidePlans(await fetchRidePlans(db, rideRefs));
       const map: Record<string, string | null> = {};
       for (const d of ds) {
         const last = await db.getLastSessionForDay(d.id);
@@ -49,26 +58,39 @@ export default function Home() {
     navigate(`/session/${session.id}`);
   }
 
-  function dayCard(d: WorkoutDay) {
+  function dayStatus(d: WorkoutDay) {
     const existing = sessionForDate[d.id];
     const loggedCount = existing?.exercises.length ?? 0;
+    const rideDone = !!existing && existing.completedAt !== null && existing.ridePlanId !== null;
 
-    let cardClass = "w-full rounded-xl border p-4 text-left active:bg-gray-100";
+    let cardClass = "rounded-xl border p-4 text-left";
+    let activeClass = "active:bg-gray-100";
     let subtitleClass = "text-sm text-gray-500";
     let subtitle = lastByDay[d.id] ? `Last done ${formatSessionDate(lastByDay[d.id]!)}` : "Not done yet";
     let indicator: ReactNode = null;
 
-    if (existing && loggedCount > 0) {
-      cardClass = "w-full rounded-xl border border-green-200 bg-green-50 p-4 text-left active:bg-green-100";
+    if (existing && sessionCompletesDay(existing)) {
+      // Done: sets logged, a finished ride (completedAt), or both (AI-900).
+      cardClass = "rounded-xl border border-green-200 bg-green-50 p-4 text-left";
+      activeClass = "active:bg-green-100";
       subtitleClass = "text-sm text-green-800";
-      subtitle = `Resume · ${loggedCount} exercise${loggedCount === 1 ? "" : "s"} logged`;
+      const logged = `${loggedCount} exercise${loggedCount === 1 ? "" : "s"} logged`;
+      subtitle =
+        loggedCount > 0 && rideDone
+          ? `Resume · ${logged} · ride completed`
+          : loggedCount > 0
+            ? `Resume · ${logged}`
+            : rideDone
+              ? "Ride completed"
+              : "Completed";
       indicator = (
-        <span aria-label="logged" className="shrink-0 text-green-600">
+        <span aria-label={loggedCount > 0 ? "logged" : "completed"} className="shrink-0 text-green-600">
           ✓
         </span>
       );
     } else if (existing) {
-      cardClass = "w-full rounded-xl border border-blue-200 bg-blue-50 p-4 text-left active:bg-blue-100";
+      cardClass = "rounded-xl border border-blue-200 bg-blue-50 p-4 text-left";
+      activeClass = "active:bg-blue-100";
       subtitleClass = "text-sm text-blue-800";
       subtitle = "In progress — resume";
       indicator = (
@@ -77,15 +99,57 @@ export default function Home() {
         </span>
       );
     }
+    return { cardClass, activeClass, subtitleClass, subtitle, indicator };
+  }
 
-    return (
-      <button key={d.id} onClick={() => start(d.id)} className={cardClass}>
+  function dayCard(d: WorkoutDay) {
+    const { cardClass, activeClass, subtitleClass, subtitle, indicator } = dayStatus(d);
+    const heading = (
+      <>
         <span className="flex items-center gap-2">
           <span className="block flex-1 text-lg font-semibold">{d.name}</span>
           {indicator}
         </span>
         <span className={`block ${subtitleClass}`}>{subtitle}</span>
-      </button>
+      </>
+    );
+
+    if (!d.ridePlanId) {
+      return (
+        <button key={d.id} onClick={() => start(d.id)} className={`w-full ${cardClass} ${activeClass}`}>
+          {heading}
+        </button>
+      );
+    }
+
+    // A ride day (AI-900): the card shows the ride, and Start runs the ride timer for this day. A
+    // day that also has exercises keeps Start for them and adds "Start ride".
+    const plan = ridePlans[d.ridePlanId];
+    const parsed = plan ? parsePlan(plan.definition) : null;
+    const hasExercises = d.exerciseIds.length > 0;
+    const rideHref = `/plans/${encodeURIComponent(d.ridePlanId)}?day=${encodeURIComponent(d.id)}`;
+    const startClass = "rounded-lg bg-black px-4 py-2 text-center text-sm font-semibold text-white";
+    return (
+      <div key={d.id} className={`w-full space-y-2 ${cardClass}`} data-testid={`ride-day-${d.id}`}>
+        {heading}
+        <div className="text-sm font-medium text-gray-800">
+          {plan === null ? "Ride plan deleted" : plan ? `Ride: ${plan.name}` : "Ride"}
+        </div>
+        {parsed?.ok && <ZoneProfileStrip steps={parsed.steps} className="h-6 w-full" label={`Zone profile of ${plan!.name}`} />}
+        <div className="flex gap-2">
+          {hasExercises && (
+            <button type="button" onClick={() => start(d.id)} className={startClass}>
+              Start
+            </button>
+          )}
+          {/* Not loaded yet, or the read failed: still offer the ride; the timer reports a missing plan. */}
+          {plan !== null && (
+            <Link to={rideHref} className={startClass}>
+              {hasExercises ? "Start ride" : "Start"}
+            </Link>
+          )}
+        </div>
+      </div>
     );
   }
 

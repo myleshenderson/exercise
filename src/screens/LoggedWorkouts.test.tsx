@@ -1,7 +1,8 @@
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { db } from "../data";
-import LoggedWorkouts from "./LoggedWorkouts";
+import LoggedWorkouts, { isEmptySession } from "./LoggedWorkouts";
+import { buildRidePlanFixtures } from "../rides/testing/fixtures";
 import Summary from "./Summary";
 
 // NOTE: the mocked `db` module is a singleton shared across every test in this
@@ -182,4 +183,36 @@ test("marks a session with no logged exercises as Empty, but not one with exerci
   const nonEmptyRow = rows.find((r) => r.textContent?.includes("Monday, Jul 6"));
   expect(emptyRow).toHaveTextContent("Empty");
   expect(nonEmptyRow).not.toHaveTextContent("Empty");
+});
+
+describe("ride sessions (AI-900)", () => {
+  test("a ride session shows its ride, is not Empty, and survives Delete all empty sessions", async () => {
+    const [fixture] = buildRidePlanFixtures();
+    const plan = await db.createRidePlan({ name: "Logged Ride Plan", definition: fixture.definition, change: "create" });
+    const day = await db.createDay("Logged Ride Day");
+    await db.setDayRidePlan(day.id, plan.planId);
+    await db.completeRideSession({ workoutDayId: day.id, ridePlanId: plan.planId, ridePlanVersion: 1, date: "2026-07-20" });
+    await db.startSession(null, "2026-07-21"); // a truly empty session, the one bulk delete removes
+
+    renderScreen();
+    await waitFor(() => expect(screen.getByText("Ride: Logged Ride Plan (v1) completed")).toBeInTheDocument());
+    const rideRow = screen.getAllByRole("listitem").find((r) => r.textContent?.includes("Monday, Jul 20"))!;
+    expect(rideRow).toHaveTextContent("Logged Ride Day");
+    expect(rideRow).not.toHaveTextContent("Empty");
+
+    fireEvent.click(screen.getByRole("button", { name: /^delete all empty sessions$/i }));
+    expect(screen.getByText(/^Delete \d+ empty session/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^confirm delete all empty sessions$/i }));
+    await waitFor(() => expect(screen.queryByText("Tuesday, Jul 21")).not.toBeInTheDocument());
+    expect(screen.getByText("Monday, Jul 20")).toBeInTheDocument();
+    expect((await db.listSessions()).some((s) => s.performedOn === "2026-07-20" && s.ridePlanId === plan.planId)).toBe(true);
+  });
+
+  test("isEmptySession: sets, a finished ride or a ride plan each keep a session", () => {
+    const base = { id: "s", workoutDayId: null, performedOn: "2026-07-01", exercises: [], ridePlanId: null, ridePlanVersion: null, completedAt: null };
+    expect(isEmptySession(base)).toBe(true);
+    expect(isEmptySession({ ...base, exercises: [{ exerciseId: "x", sets: [{ setNumber: 1, weight: 1, reps: 1 }] }] })).toBe(false);
+    expect(isEmptySession({ ...base, ridePlanId: "p", ridePlanVersion: 1, completedAt: "2026-07-01T10:00:00Z" })).toBe(false);
+    expect(isEmptySession({ ...base, ridePlanId: "p", ridePlanVersion: 1 })).toBe(false);
+  });
 });

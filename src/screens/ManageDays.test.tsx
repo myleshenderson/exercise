@@ -1,6 +1,8 @@
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import ManageDays from "./ManageDays";
+import { db } from "../data";
+import { buildRidePlanFixtures } from "../rides/testing/fixtures";
 
 // NOTE: the mocked `db` module is a singleton shared across every test in this
 // file, so these tests are order-dependent and must not be reordered. The
@@ -194,4 +196,13 @@ test("defining a scheme on one day doesn't affect the same exercise on another d
   await waitFor(() => expect(screen.getByText("Scheme: 185×5, 205×3")).toBeInTheDocument());
   // Leg Curl on Leg Day 2 still has no scheme — unaffected by Chest Press's scheme on Upper Day.
   expect(screen.getByRole("button", { name: /^add scheme for leg curl on leg day 2$/i })).toBeInTheDocument();
+});
+
+test("a ride day shows its ride plan (AI-900)", async () => {
+  const [fixture] = buildRidePlanFixtures();
+  const plan = await db.createRidePlan({ name: "Manage Ride", definition: fixture.definition, change: "create" });
+  const day = await db.createDay("Manage Ride Day");
+  await db.setDayRidePlan(day.id, plan.planId);
+  render(<MemoryRouter><ManageDays /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByTestId(`ride-plan-${day.id}`)).toHaveTextContent("Ride: Manage Ride"));
 });
