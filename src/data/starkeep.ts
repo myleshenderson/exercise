@@ -25,6 +25,8 @@
  *
  * - Ride analytics (AI-822) lives in `./starkeep/rideAnalytics.ts`, over the
  *   ids and row mappers of `./starkeep/rideRows.ts`.
+ * - Ride plans (AI-894) live in `./starkeep/ridePlans.ts`, over
+ *   `./starkeep/ridePlanRows.ts`.
  *
  * No `user_id` anywhere: Starkeep scopes rows to the caller underneath the
  * row API.
@@ -36,6 +38,7 @@ import { compareText } from "../analysis/sqlSemantics.js";
 import { createRowClient, type Row, type RowClient, type Transport, type Where } from "./starkeep/rows.js";
 import { chunks, IN_CHUNK, selectIn } from "./starkeep/select.js";
 import { createRideAnalytics } from "./starkeep/rideAnalytics.js";
+import { createRidePlans } from "./starkeep/ridePlans.js";
 import { seedDays, seedExercises } from "./seed.js";
 import { starterDayId, starterExerciseId, starterLinkId } from "./starkeep/starterIds.js";
 
@@ -640,5 +643,6 @@ export function createStarkeepDataLayerFromRows(rows: RowClient): DataLayer {
       await rows.remove(T.sessions, { id });
     },
     ...createRideAnalytics(rows),
+    ...createRidePlans(rows),
   };
 }

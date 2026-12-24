@@ -180,3 +180,33 @@ export interface SyncState {
   backfillComplete: boolean;
   authStatus: "ok" | "reconnect_required";
 }
+
+// ---- Ride plans (AI-894) ------------------------------------------------------------
+
+/**
+ * One immutable version of a ride plan. Every create, edit, rename or restore
+ * stores a new version; nothing ever changes or deletes one. `definition` is
+ * the plan's JSON as stored, validated by the callers (`src/ridePlans/`), not
+ * by the DataLayer.
+ */
+export interface RidePlanVersion {
+  planId: string;
+  version: number; // 1, 2, 3, ... per plan
+  name: string; // 1 to 80 characters
+  definition: unknown;
+  change: string; // short description: "create", "edit", "rename", "restore v3", "copy of <plan id> v2"
+  createdAt: string; // when this version was stored
+  planCreatedAt: string; // when the plan (version 1) was created
+}
+
+export interface RidePlanCreateInput {
+  name: string;
+  definition: unknown;
+  change: string;
+}
+
+export interface RidePlanVersionInput extends RidePlanCreateInput {
+  planId: string;
+  /** The version the caller edited; the new version is `expectedVersion + 1`. */
+  expectedVersion: number;
+}

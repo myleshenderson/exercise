@@ -20,6 +20,8 @@ const METHODS: Record<keyof DataLayer, true> = {
   replaceActivityStreams: true, listBodyWeights: true, upsertBodyWeights: true, getAthleteSettings: true,
   saveAthleteSettings: true, listFtpHistory: true, addFtpHistoryEntry: true, listDailyTrainingLoad: true,
   upsertDailyTrainingLoad: true, listSyncState: true,
+  listRidePlans: true, getRidePlan: true, listRidePlanVersions: true, createRidePlan: true, addRidePlanVersion: true,
+  deleteRidePlan: true,
 };
 
 // Supabase is loaded with a dynamic import() on first use, so a mock or

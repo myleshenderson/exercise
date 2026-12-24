@@ -16,6 +16,9 @@ import type {
   FtpHistoryEntry,
   DailyTrainingLoad,
   SyncState,
+  RidePlanVersion,
+  RidePlanCreateInput,
+  RidePlanVersionInput,
 } from "../types.js";
 
 /** athlete_settings' column defaults: what getAthleteSettings() returns when the user has no row. */
@@ -123,6 +126,23 @@ export interface DataLayer {
   listDailyTrainingLoad(from: string, to: string): Promise<DailyTrainingLoad[]>; // date in [from, to], oldest first
   upsertDailyTrainingLoad(rows: DailyTrainingLoad[]): Promise<void>; // on (user, date)
   listSyncState(): Promise<SyncState[]>; // ordered by source
+
+  // Ride plans (AI-894): immutable versions. A plan that is soft-deleted, or
+  // that has no version (a create that failed between its two writes), is
+  // invisible to every read and refuses new versions.
+  listRidePlans(): Promise<RidePlanVersion[]>; // each plan's latest version, newest planCreatedAt first
+  // The latest version when `version` is omitted; null when the plan or the
+  // version does not exist or the plan is deleted.
+  getRidePlan(planId: string, version?: number): Promise<RidePlanVersion | null>;
+  listRidePlanVersions(planId: string): Promise<RidePlanVersion[]>; // newest version first; [] if missing or deleted
+  createRidePlan(input: RidePlanCreateInput): Promise<RidePlanVersion>; // the plan and its version 1
+  // Stores version `expectedVersion + 1`. Throws RidePlanConflictError when
+  // the plan's latest version is not `expectedVersion` (someone saved first),
+  // and `Ride plan <id> not found` when the plan is missing or deleted.
+  addRidePlanVersion(input: RidePlanVersionInput): Promise<RidePlanVersion>;
+  // Soft delete: the plan drops out of every read; its versions stay. A
+  // missing or already deleted plan is not an error (as deleteDay).
+  deleteRidePlan(planId: string): Promise<void>;
 }
 
 /** Validates `ExternalActivityFilter.limit`; `undefined` means no cap. Shared by the Supabase and mock backends. */
@@ -144,3 +164,68 @@ export function assertProviderPayloads(rows: readonly ExternalActivityInput[]): 
     }
   }
 }
+
+/** Thrown by addRidePlanVersion when the plan has moved past the version the caller edited. */
+export class RidePlanConflictError extends Error {
+  readonly planId: string;
+  readonly currentVersion: number;
+  readonly expectedVersion: number;
+  constructor(planId: string, currentVersion: number, expectedVersion: number) {
+    super(
+      `Ride plan ${planId} is at version ${currentVersion}, not ${expectedVersion}: it changed since it was read. Read version ${currentVersion} and apply the change to it.`,
+    );
+    this.name = "RidePlanConflictError";
+    this.planId = planId;
+    this.currentVersion = currentVersion;
+    this.expectedVersion = expectedVersion;
+  }
+}
+
+/** The error every backend throws for a ride plan that is missing or deleted. */
+export const ridePlanNotFound = (planId: string): Error => new Error(`Ride plan ${planId} not found`);
+
+/** The largest Postgres `integer`, the type of ride_plan_versions.version. */
+const MAX_PG_INTEGER = 2147483647;
+
+/**
+ * A version number: an integer from 1 (`check (version >= 1)`) to the
+ * largest Postgres `integer`. An `expectedVersion` must leave room for the
+ * version after it.
+ */
+export function assertRidePlanVersionNumber(version: number, what = "version"): void {
+  const max = what === "expectedVersion" ? MAX_PG_INTEGER - 1 : MAX_PG_INTEGER;
+  if (!(Number.isInteger(version) && version >= 1 && version <= max)) {
+    throw new RangeError(`${what} must be an integer from 1 to ${max}, got ${String(version)}`);
+  }
+}
+
+/**
+ * The columns' constraints, checked up front in every backend so all three
+ * refuse the same input: `name` 1 to 80 characters (`char_length` counts code
+ * points), `change` a string, and a `definition` that is JSON and not null
+ * (`definition jsonb not null`).
+ */
+export function assertRidePlanContent(input: RidePlanCreateInput): void {
+  const length = typeof input.name === "string" ? [...input.name].length : -1;
+  if (length < 1 || length > 80) throw new RangeError(`ride plan name must be 1 to 80 characters, got ${JSON.stringify(input.name)}`);
+  if (typeof input.change !== "string") throw new TypeError("ride plan change must be a string");
+  if (input.definition === null || input.definition === undefined) throw new TypeError("ride plan definition is required");
+  let json: string | undefined;
+  let nul = false;
+  try {
+    // jsonb refuses text holding U+0000 (22P05), in a key or a string value.
+    json = JSON.stringify(input.definition, (key: string, value: unknown) => {
+      if (key.includes("\u0000") || (typeof value === "string" && value.includes("\u0000"))) nul = true;
+      return value;
+    });
+  } catch (err) {
+    throw new TypeError(`ride plan definition is not JSON (${err instanceof Error ? err.message : String(err)})`);
+  }
+  // JSON.stringify gives undefined for a function or symbol and "null" for NaN or
+  // Infinity, which PostgREST would send as SQL null.
+  if (json === undefined || json === "null") throw new TypeError("ride plan definition is not JSON");
+  if (nul) throw new TypeError("ride plan definition holds a U+0000 character, which jsonb cannot store");
+}
+
+/** `definition` as JSON round-trips it (jsonb on Supabase, text on Starkeep), so the mock stores what they would. */
+export const asStoredJson = (definition: unknown): unknown => JSON.parse(JSON.stringify(definition));
