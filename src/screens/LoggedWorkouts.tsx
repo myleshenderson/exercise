@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { db } from "../data";
-import type { Session, WorkoutDay } from "../types";
+import { sessionCompletesDay } from "../data/DataLayer";
+import type { RidePlanVersion, Session, WorkoutDay } from "../types";
 import { formatSessionDate } from "../lib/date";
+import { fetchRidePlans, rideSessionText, sessionRideRef, type RidePlanRef } from "./ridePlanLookup";
+
+/**
+ * A session is empty when it completes nothing and records no ride (AI-900): a ride session is
+ * never empty, so "Delete all empty sessions" never deletes one.
+ */
+export const isEmptySession = (s: Session): boolean => !sessionCompletesDay(s) && s.ridePlanId === null;
 
 export default function LoggedWorkouts() {
   const navigate = useNavigate();
@@ -10,10 +18,14 @@ export default function LoggedWorkouts() {
   const [days, setDays] = useState<WorkoutDay[]>([]);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [bulkConfirming, setBulkConfirming] = useState(false);
+  const [ridePlans, setRidePlans] = useState<Record<string, RidePlanVersion | null>>({});
 
   const load = useCallback(async () => {
-    setSessions(await db.listSessions());
+    const ss = await db.listSessions();
+    setSessions(ss);
     setDays(await db.getWorkoutDays());
+    const refs = ss.map(sessionRideRef).filter((r): r is RidePlanRef => r !== null);
+    if (refs.length > 0) setRidePlans(await fetchRidePlans(db, refs));
   }, []);
 
   useEffect(() => {
@@ -25,7 +37,7 @@ export default function LoggedWorkouts() {
     return days.find((d) => d.id === workoutDayId)?.name ?? "Blank session";
   }
 
-  const emptySessions = sessions.filter((s) => s.exercises.length === 0);
+  const emptySessions = sessions.filter(isEmptySession);
 
   async function confirmDelete(id: string) {
     setConfirmingId(null);
@@ -78,7 +90,8 @@ export default function LoggedWorkouts() {
       <ul className="space-y-2">
         {sessions.map((s) => {
           const label = formatSessionDate(s.performedOn);
-          const isEmpty = s.exercises.length === 0;
+          const isEmpty = isEmptySession(s);
+          const ride = rideSessionText(s, ridePlans);
           return (
             <li key={s.id} className="flex justify-between items-center border-b py-2">
               <div>
@@ -91,6 +104,7 @@ export default function LoggedWorkouts() {
                   )}
                 </div>
                 <div className="text-sm text-gray-500">{dayName(s.workoutDayId)}</div>
+                {ride && <div className="text-sm text-gray-700">{ride}</div>}
               </div>
               {confirmingId === s.id ? (
                 <span className="flex gap-2">

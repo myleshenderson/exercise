@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { localDateString } from "../../lib/date";
 import { DAY_MS } from "../../metrics/dates";
 import type { Step } from "../../ridePlans";
-import { IDLE, formatClock, readSavedTimer, saveTimer, start as clockStart, useRideTimer, useWakeLock } from "../../ridePlans/timer";
+import { IDLE, formatClock, readSavedTimer, restoreTimer, saveTimer, start as clockStart, useRideTimer, useWakeLock } from "../../ridePlans/timer";
 import type { RidePlanVersion } from "../../types";
 import { PLAN_NEUTRAL_BG, PLAN_NEUTRAL_TEXT, ZoneProfileStrip, planZoneColor, planZoneTextColor, stepZone } from "../components";
 import { cadenceText, parsePlan, targetText, zoneText } from "../components/ridePlanText";
@@ -16,7 +17,10 @@ interface TimerData {
   head: RidePlanVersion | null;
   /** The version a saved run in progress was started on, when it is not the head. */
   pinned: RidePlanVersion | null;
+  /** The name of the `?day` workout day the ride completes (AI-900); null without `?day` or when not found. */
+  dayName: string | null;
 }
+
 
 /**
  * Ride plan timer (AI-897): a full-screen countdown through a saved plan. A run in progress keeps
@@ -25,20 +29,25 @@ interface TimerData {
  */
 export default function RidePlanTimer() {
   const { planId = "" } = useParams();
+  const [searchParams] = useSearchParams();
+  // AI-900: opened from a ride day on Home; finishing the ride completes that day.
+  const dayId = searchParams.get("day") || null;
   const db = useRideDb();
 
   const load = useCallback(async (): Promise<TimerData> => {
     const nowMs = Date.now();
     const saved = readSavedTimer(planId);
-    const [settings, rides, head] = await Promise.all([
+    const [settings, rides, head, days] = await Promise.all([
       db.getAthleteSettings(),
       // The same window the Settings screen reads for its eFTP.
       db.listExternalActivities({ from: new Date(nowMs - 92 * DAY_MS).toISOString(), to: new Date(nowMs).toISOString() }),
       db.getRidePlan(planId),
+      dayId ? db.getWorkoutDays().catch(() => []) : Promise.resolve([]),
     ]);
     const pinned = head && saved && saved.version !== head.version ? await db.getRidePlan(planId, saved.version) : null;
-    return { ftpW: ftpInUse(settings, eftpOf(rides, new Date(nowMs))).ftpW, head, pinned };
-  }, [db, planId]);
+    const dayName = dayId ? (days.find((d) => d.id === dayId)?.name ?? null) : null;
+    return { ftpW: ftpInUse(settings, eftpOf(rides, new Date(nowMs))).ftpW, head, pinned, dayName };
+  }, [db, planId, dayId]);
   const state = useLoad(load);
 
   // Cleared by a reset or a new start: from then on the head is the plan that runs.
@@ -77,6 +86,7 @@ export default function RidePlanTimer() {
         setKeepPinned(false);
       }}
       onReset={() => setKeepPinned(false)}
+      day={dayId ? { id: dayId, name: data.dayName } : null}
     />
   );
 }
@@ -112,6 +122,7 @@ function TimerView({
   onOldVersion,
   startHead,
   onReset,
+  day,
 }: {
   planId: string;
   plan: RidePlanVersion;
@@ -121,12 +132,15 @@ function TimerView({
   onOldVersion: boolean;
   startHead(): void;
   onReset(): void;
+  /** The workout day this ride completes (`?day`); null when the timer was opened on its own. */
+  day: { id: string; name: string | null } | null;
 }) {
   const t = useRideTimer({ planId, version: plan.version, steps });
   const wake = useWakeLock(t.status === "running");
   const [confirmReset, setConfirmReset] = useState(false);
 
   const finished = t.status === "finished";
+  const save = useRideCompletion(planId, plan.version, day?.id ?? null, finished);
   const step = t.step;
   const zone = step ? stepZone(step) : null;
   const target = step ? targetText(step, ftpW) : "";
@@ -223,6 +237,7 @@ function TimerView({
               {step.cue}
             </p>
           )}
+          {day && save.status !== "idle" && <SaveStatus save={save} dayName={day.name} />}
           <p className="text-center text-base" data-testid="next">
             {next ? (
               <>
@@ -281,4 +296,90 @@ function TimerView({
       </main>
     </div>
   );
+}
+
+type SaveState = { status: "idle" | "unsaved" | "saving" | "saved" } | { status: "error"; message: string };
+
+/**
+ * Saves a finished ride to its workout day (AI-900): `completeRideSession` once per finish, with
+ * the version ridden and today's local date. A run that was already finished when the screen
+ * opened (a stored `finished` clock, perhaps from another day, or one whose save failed) is not
+ * saved on its own: it offers "Save to <day>". One that was running and ran out while the screen
+ * was away is saved. Without a day, nothing is saved.
+ */
+function useRideCompletion(planId: string, version: number, dayId: string | null, finished: boolean) {
+  const db = useRideDb();
+  const [state, setState] = useState<SaveState>({ status: "idle" });
+  // Armed until a finish is saved; a stored finished clock starts disarmed.
+  const armed = useRef<boolean | null>(null);
+  if (armed.current === null) armed.current = restoreTimer(planId, version)?.status !== "finished";
+  // Bumped by each save and each new run, so a late result from an older one is dropped.
+  const attempt = useRef(0);
+
+  const run = useCallback(() => {
+    if (!dayId) return;
+    const mine = ++attempt.current;
+    setState({ status: "saving" });
+    db.completeRideSession({ workoutDayId: dayId, ridePlanId: planId, ridePlanVersion: version, date: localDateString() }).then(
+      () => mine === attempt.current && setState({ status: "saved" }),
+      (err: unknown) => mine === attempt.current && setState({ status: "error", message: err instanceof Error ? err.message : String(err) }),
+    );
+  }, [db, dayId, planId, version]);
+
+  useEffect(() => {
+    if (!finished) {
+      // A new run: its finish saves again (idempotent per day and date), and the old message goes.
+      if (!armed.current) {
+        attempt.current++;
+        setState({ status: "idle" });
+      }
+      armed.current = true;
+      return;
+    }
+    if (!dayId) return;
+    if (!armed.current) {
+      // Finished before this screen opened: let the rider save it to this day by hand.
+      setState((s) => (s.status === "idle" ? { status: "unsaved" } : s));
+      return;
+    }
+    armed.current = false;
+    run();
+  }, [finished, dayId, run]);
+
+  return { ...state, retry: run };
+}
+
+function SaveStatus({ save, dayName }: { save: SaveState & { retry(): void }; dayName: string | null }) {
+  const box = "self-center rounded-lg bg-white/90 px-3 py-2 text-center text-sm text-gray-900";
+  if (save.status === "unsaved") {
+    return (
+      <div className={box}>
+        <button type="button" className="rounded-lg bg-black px-3 py-2 font-semibold text-white" onClick={save.retry}>
+          Save to {dayName ?? "your workout day"}
+        </button>
+      </div>
+    );
+  }
+  if (save.status === "saving") return <p className={box} role="status">Saving…</p>;
+  if (save.status === "saved") {
+    return (
+      <p className={box} role="status" data-testid="ride-saved">
+        Saved to {dayName ?? "your workout day"}.{" "}
+        <Link to="/" className="font-semibold text-blue-700 underline">
+          Home
+        </Link>
+      </p>
+    );
+  }
+  if (save.status === "error") {
+    return (
+      <div className={`${box} space-y-2`} role="alert">
+        <p>Couldn't save the ride: {save.message}</p>
+        <button type="button" className="rounded-lg bg-black px-3 py-2 font-semibold text-white" onClick={save.retry}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+  return null;
 }

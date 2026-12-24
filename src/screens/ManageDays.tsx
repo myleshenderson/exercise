@@ -1,7 +1,8 @@
 import { useEffect, useState, useCallback } from "react";
 import { db } from "../data";
-import type { WorkoutDay, Exercise, SetEntry } from "../types";
+import type { WorkoutDay, Exercise, SetEntry, RidePlanVersion } from "../types";
 import { formatSets } from "../lib/sets";
+import { fetchRidePlans } from "./ridePlanLookup";
 
 export default function ManageDays() {
   const [days, setDays] = useState<WorkoutDay[]>([]);
@@ -15,6 +16,8 @@ export default function ManageDays() {
   const [newDayName, setNewDayName] = useState("");
   const [targetsByDay, setTargetsByDay] = useState<Record<string, Record<string, SetEntry[]>>>({});
   const [schemeEditing, setSchemeEditing] = useState<{ dayId: string; exerciseId: string } | null>(null);
+  // AI-900: each ride day's plan by id (null when it is gone). Assigned through the MCP only.
+  const [ridePlans, setRidePlans] = useState<Record<string, RidePlanVersion | null>>({});
 
   const load = useCallback(async () => {
     const d = await db.getWorkoutDays();
@@ -27,6 +30,8 @@ export default function ManageDays() {
     }
     setExByDay(map);
     setTargetsByDay(targets);
+    const rideRefs = d.flatMap((day) => (day.ridePlanId ? [{ planId: day.ridePlanId }] : []));
+    setRidePlans(rideRefs.length > 0 ? await fetchRidePlans(db, rideRefs) : {});
     setAllExercises(await db.listExercises());
   }, []);
 
@@ -149,6 +154,15 @@ export default function ManageDays() {
               </>
             )}
           </div>
+          {day.ridePlanId && (
+            <p className="mt-2 text-sm font-medium text-gray-800" data-testid={`ride-plan-${day.id}`}>
+              {ridePlans[day.ridePlanId] === null
+                ? "Ride plan deleted"
+                : ridePlans[day.ridePlanId]
+                  ? `Ride: ${ridePlans[day.ridePlanId]!.name}`
+                  : "Ride"}
+            </p>
+          )}
           <ul className="mt-2 space-y-1">
             {(exByDay[day.id] ?? []).map((e) => {
               const scheme = targetsByDay[day.id]?.[e.id] ?? null;

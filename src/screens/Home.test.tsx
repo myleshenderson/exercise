@@ -1,10 +1,10 @@
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { db } from "../data";
 import Home from "./Home";
 import { createMockDataLayer } from "../data/mock";
 import { RideDbProvider } from "../rides/RideDb";
-import { createRideFixtureDb } from "../rides/testing/fixtures";
+import { buildRidePlanFixtures, createRideFixtureDb } from "../rides/testing/fixtures";
 
 test("lists workout days", async () => {
   render(<MemoryRouter><Home /></MemoryRouter>);
@@ -31,7 +31,8 @@ test("workout date defaults to today", () => {
       <Home />
     </MemoryRouter>,
   );
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const todayStr = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n, i) => (i === 0 ? String(n) : String(n).padStart(2, "0"))).join("-");
   expect(screen.getByLabelText(/workout date/i)).toHaveValue(todayStr);
 });
 
@@ -210,4 +211,85 @@ test("renders no strip for an account without activities or weigh-ins", async ()
   await new Promise((r) => setTimeout(r, 0));
   expect(container.querySelector('[data-ready="home-strip"]')).toBeNull();
   expect(screen.queryByText("This week")).not.toBeInTheDocument();
+});
+
+describe("ride days (AI-900)", () => {
+  async function rideDay(name: string, planName: string, withExercise = false) {
+    const [fixture] = buildRidePlanFixtures();
+    const plan = await db.createRidePlan({ name: planName, definition: fixture.definition, change: "create" });
+    const day = await db.createDay(name);
+    if (withExercise) await db.addExerciseToDay(day.id, "leg-press");
+    await db.setDayRidePlan(day.id, plan.planId);
+    return { plan, day };
+  }
+
+  test("a ride day shows its ride and zone profile, and Start opens the timer for the day", async () => {
+    const { plan, day } = await rideDay("Home Ride Day", "Home Ride Plan");
+    const startSpy = vi.spyOn(db, "startSession");
+    render(<MemoryRouter><Home /></MemoryRouter>);
+    const card = await screen.findByTestId(`ride-day-${day.id}`);
+    await waitFor(() => expect(card).toHaveTextContent("Ride: Home Ride Plan"));
+    expect(within(card).getByRole("img", { name: "Zone profile of Home Ride Plan" })).toBeInTheDocument();
+    const startLink = within(card).getByRole("link", { name: "Start" });
+    expect(startLink).toHaveAttribute("href", `/plans/${plan.planId}?day=${day.id}`);
+    expect(within(card).queryByRole("link", { name: "Start ride" })).toBeNull();
+    fireEvent.click(startLink);
+    expect(startSpy).not.toHaveBeenCalled();
+    startSpy.mockRestore();
+  });
+
+  test("a day with exercises and a ride has Start for the exercises and Start ride for the ride", async () => {
+    const { plan, day } = await rideDay("Home Mixed Day", "Home Mixed Plan", true);
+    const startSpy = vi.spyOn(db, "startSession");
+    render(<MemoryRouter><Home /></MemoryRouter>);
+    const card = await screen.findByTestId(`ride-day-${day.id}`);
+    await waitFor(() => expect(card).toHaveTextContent("Ride: Home Mixed Plan"));
+    expect(within(card).getByRole("link", { name: "Start ride" })).toHaveAttribute("href", `/plans/${plan.planId}?day=${day.id}`);
+    fireEvent.click(within(card).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(startSpy).toHaveBeenCalledWith(day.id, expect.any(String)));
+    startSpy.mockRestore();
+  });
+
+  test("a ride day whose plan is gone says so and offers no ride start", async () => {
+    const { day } = await rideDay("Home Gone Day", "Home Gone Plan");
+    vi.spyOn(db, "getRidePlan").mockResolvedValue(null);
+    render(<MemoryRouter><Home /></MemoryRouter>);
+    const card = await screen.findByTestId(`ride-day-${day.id}`);
+    await waitFor(() => expect(card).toHaveTextContent("Ride plan deleted"));
+    expect(within(card).queryByRole("link")).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  test("a failed plan read is not shown as deleted and keeps the ride's Start", async () => {
+    const { plan, day } = await rideDay("Home Flaky Day", "Home Flaky Plan");
+    vi.spyOn(db, "getRidePlan").mockRejectedValue(new Error("offline"));
+    render(<MemoryRouter><Home /></MemoryRouter>);
+    const card = await screen.findByTestId(`ride-day-${day.id}`);
+    const start = await within(card).findByRole("link", { name: "Start" });
+    expect(start).toHaveAttribute("href", `/plans/${plan.planId}?day=${day.id}`);
+    expect(card).not.toHaveTextContent("Ride plan deleted");
+    vi.restoreAllMocks();
+  });
+
+  test("a session with a finished ride and no sets shows completed, not in progress", async () => {
+    const { plan, day } = await rideDay("Home Done Day", "Home Done Plan");
+    await db.completeRideSession({ workoutDayId: day.id, ridePlanId: plan.planId, ridePlanVersion: 1, date: "2026-09-01" });
+    render(<MemoryRouter><Home /></MemoryRouter>);
+    const card = await screen.findByTestId(`ride-day-${day.id}`);
+    fireEvent.change(screen.getByLabelText(/workout date/i), { target: { value: "2026-09-01" } });
+    await waitFor(() => expect(card).toHaveTextContent("Ride completed"));
+    expect(within(card).getByLabelText("completed")).toBeInTheDocument();
+    expect(card).not.toHaveTextContent("In progress");
+  });
+
+  test("a session with sets and a finished ride shows both", async () => {
+    const { plan, day } = await rideDay("Home Both Day", "Home Both Plan", true);
+    const s = await db.startSession(day.id, "2026-09-02");
+    await db.logExercise(s.id, "leg-press", [{ setNumber: 1, weight: 100, reps: 10 }]);
+    await db.completeRideSession({ workoutDayId: day.id, ridePlanId: plan.planId, ridePlanVersion: 1, date: "2026-09-02" });
+    render(<MemoryRouter><Home /></MemoryRouter>);
+    const card = await screen.findByTestId(`ride-day-${day.id}`);
+    fireEvent.change(screen.getByLabelText(/workout date/i), { target: { value: "2026-09-02" } });
+    await waitFor(() => expect(card).toHaveTextContent("Resume · 1 exercise logged · ride completed"));
+  });
 });

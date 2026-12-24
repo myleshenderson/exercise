@@ -160,3 +160,98 @@ test("an unknown plan shows not found", async () => {
   await ready();
   expect(screen.getByRole("heading", { name: "Ride plan not found" })).toBeInTheDocument();
 });
+
+describe("ride days (AI-900): finishing with ?day saves the ride to the day", () => {
+  const [base] = buildRidePlanFixtures(NOW);
+  const one = (name: string) => ({ format: 1, items: [{ type: "section", id: "s_1", name, duration_s: 300, power: { kind: "zone", zone: 2 } }] });
+  const v1: RidePlanVersion = { ...base, planId: "plan-day", name: "Day ride", definition: one("Old") };
+  const v2: RidePlanVersion = { ...v1, version: 2, change: "edit", definition: one("New") };
+  const dayDb = () => createMockDataLayer({ ridePlans: [v1, v2] });
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const d = new Date();
+  const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+  function renderAt(db: DataLayer, url: string) {
+    return render(
+      <RideDbProvider db={db}>
+        <MemoryRouter initialEntries={[url]}>
+          <Routes>
+            <Route path="/plans/:planId" element={<RidePlanTimer />} />
+          </Routes>
+        </MemoryRouter>
+      </RideDbProvider>,
+    );
+  }
+
+  const finish = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  };
+
+  test("saves once, with the head version and today's local date, then links home", async () => {
+    const db = dayDb();
+    const spy = vi.spyOn(db, "completeRideSession");
+    renderAt(db, "/plans/plan-day?day=leg-day");
+    await ready();
+    finish();
+    expect(text("step-label")).toBe("Ride complete");
+    await waitFor(() => expect(screen.getByTestId("ride-saved")).toHaveTextContent("Saved to Leg Day"));
+    expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("href", "/");
+    await new Promise((r) => setTimeout(r, 600)); // a few timer ticks: no second save
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith({ workoutDayId: "leg-day", ridePlanId: "plan-day", ridePlanVersion: 2, date: today });
+    const session = await db.getSessionForDayAndDate("leg-day", today);
+    expect(session).toMatchObject({ ridePlanId: "plan-day", ridePlanVersion: 2 });
+    expect(session?.completedAt).not.toBeNull();
+  });
+
+  test("without ?day nothing is saved", async () => {
+    const db = dayDb();
+    const spy = vi.spyOn(db, "completeRideSession");
+    renderAt(db, "/plans/plan-day");
+    await ready();
+    finish();
+    expect(text("step-label")).toBe("Ride complete");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(spy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("ride-saved")).toBeNull();
+  });
+
+  test("a pinned v1 run that ran out while away saves version 1, the version ridden", async () => {
+    saveTimer("plan-day", 1, { status: "running", anchorMs: Date.now() - 3_600_000, pausedElapsedMs: null });
+    const db = dayDb();
+    const spy = vi.spyOn(db, "completeRideSession");
+    renderAt(db, "/plans/plan-day?day=leg-day");
+    await ready();
+    await waitFor(() => expect(screen.getByTestId("ride-saved")).toBeInTheDocument());
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ ridePlanVersion: 1 }));
+  });
+
+  test("a run already finished when the screen opens is not saved on its own, but offers Save to the day", async () => {
+    saveTimer("plan-day", 2, { status: "finished", anchorMs: null, pausedElapsedMs: 300_000 });
+    const db = dayDb();
+    const spy = vi.spyOn(db, "completeRideSession");
+    renderAt(db, "/plans/plan-day?day=leg-day");
+    await ready();
+    expect(text("step-label")).toBe("Ride complete");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(spy).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Save to Leg Day" }));
+    await waitFor(() => expect(screen.getByTestId("ride-saved")).toHaveTextContent("Saved to Leg Day"));
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(expect.objectContaining({ ridePlanVersion: 2 }));
+  });
+
+  test("a failed save shows the error and Retry saves", async () => {
+    const db = dayDb();
+    const spy = vi.spyOn(db, "completeRideSession").mockRejectedValueOnce(new Error("network down"));
+    renderAt(db, "/plans/plan-day?day=leg-day");
+    await ready();
+    finish();
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("network down"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByTestId("ride-saved")).toHaveTextContent("Saved to Leg Day"));
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+});
