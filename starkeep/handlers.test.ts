@@ -740,7 +740,9 @@ describe("read tools: same text as api/mcp.ts's RPCs", () => {
   });
 
   // AI-899: a ride session's rows carry ride_plan_id, ride_plan_version and completed_at.
-  it("get_workout_history shows a ride session's plan, version ridden and completed_at", async () => {
+  // AI-904: S6 is ride-only, so its set-less row becomes one session entry, with no set
+  // fields, named as a plan not among the live ones (none is seeded here).
+  it("get_workout_history lists a ride-only session as one entry with its plan, version ridden and completed_at", async () => {
     const S6 = "50000000-0000-4000-8000-000000000006";
     const plan = "a1000000-0000-4000-8000-000000000001";
     seedSupabase();
@@ -768,8 +770,14 @@ describe("read tools: same text as api/mcp.ts's RPCs", () => {
     const starkeep = await callStarkeep("get_workout_history", args);
     expect(text(starkeep)).toBe(text(supabase));
     const expected = [...(RPC_RESULTS.get_workout_history as AnyRow[])];
-    expected.splice(3, 0, { ...s6Row, ride_plan_id: plan, ride_plan_version: 2, completed_at: "2026-08-25T18:30:00.5+00:00" });
+    expected.splice(3, 0, {
+      session_id: S6, performed_on: "2026-08-25", workout_day_id: D2, workout_day_name: "Pull",
+      ride_plan_id: plan, ride_plan_name: "(deleted plan)", ride_plan_version: 2, completed_at: "2026-08-25T18:30:00.5+00:00",
+    });
     expect(text(starkeep)).toBe(json(expected));
+    // With an exercise_name filter the set-less row is not returned, so neither is the ride.
+    const filtered = await callStarkeep("get_workout_history", { ...args, exercise_name: "press" });
+    expect(text(filtered)).not.toContain(S6);
   });
 
   it("get_workout_history bounds the session read by the date range", async () => {
@@ -1161,6 +1169,32 @@ describe("ride plan tools (AI-895): same text on both backends, writes included"
     sb.tables.workout_days!.find((d) => d.id === D2)!.ride_plan_id = plan;
     rpcWithRideDay(plan);
     expect(ridePlanColumns(reply(await bothBackends("get_day_templates")))[2]).toEqual([D2, plan, "(deleted plan)"]);
+  });
+
+  // AI-904: a ride-only session in get_workout_history carries its live plan's name.
+  it("get_workout_history names a ride-only session's live plan, the same on both", async () => {
+    reply(await bothBackends("create_ride_plan", { name: "Zone 4 intervals", definition: ZONE_4 }));
+    const plan = NEW_IDS[0];
+    const S6 = "50000000-0000-4000-8000-000000000006";
+    const session = { id: S6, workout_day_id: D2, performed_on: "2026-08-25", created_at: TS("08-25"), ride_plan_id: plan, ride_plan_version: 1 };
+    sb.tables.sessions!.push({ ...session, completed_at: "2026-08-25T18:30:00+00:00" });
+    local().sessions!.push({ ...session, completed_at: "2026-08-25T18:30:00.000Z" });
+    // What Postgres returns: S6 has no sets, so one row with null set columns, after S5.
+    const pgRows = structuredClone(RPC_RESULTS.get_workout_history) as AnyRow[];
+    pgRows.splice(3, 0, {
+      session_id: S6, performed_on: "2026-08-25", workout_day_id: D2, workout_day_name: "Pull",
+      exercise_id: null, exercise_name: null, set_number: null, weight: null, reps: null,
+    });
+    vi.spyOn(sb.client, "rpc").mockImplementation(async (name: string) => ({
+      data: name === "get_workout_history" ? structuredClone(pgRows) : structuredClone(RPC_RESULTS[name]),
+      error: null,
+    }));
+    const history = reply(await bothBackends("get_workout_history", { start_date: "2026-08-24", end_date: "2026-08-26" }));
+    expect(history[3]).toEqual({
+      session_id: S6, performed_on: "2026-08-25", workout_day_id: D2, workout_day_name: "Pull",
+      ride_plan_id: plan, ride_plan_name: "Zone 4 intervals", ride_plan_version: 1, completed_at: "2026-08-25T18:30:00+00:00",
+    });
+    expect(history).toHaveLength(5);
   });
 
   it("set_day_ride_plan errors: malformed ids, a missing or deleted day, a missing or deleted plan", async () => {

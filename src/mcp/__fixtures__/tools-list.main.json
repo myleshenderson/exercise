@@ -79,7 +79,7 @@
     {
       "name": "get_workout_history",
       "title": "Workout history",
-      "description": "The authenticated user's full raw session history: every session with its date, associated day, and every logged set, unaggregated. A ride session's rows also carry ride_plan_id, ride_plan_version (the version ridden) and completed_at. Optionally filter by date range (start_date/end_date) and/or a partial exercise-name match; omit all filters for the full history.",
+      "description": "The authenticated user's full raw session history: every session with its date, associated day, and every logged set, unaggregated. A ride session's set rows also carry ride_plan_id, ride_plan_version (the version ridden) and completed_at; a ride-only session (no sets) is one entry with session_id, performed_on, workout_day_id, workout_day_name, ride_plan_id, ride_plan_name, ride_plan_version and completed_at, and no set fields (an exercise_name filter leaves it out). Optionally filter by date range (start_date/end_date) and/or a partial exercise-name match; omit all filters for the full history.",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -45,7 +45,7 @@ import { createRideToolHandlers, ftpInUseReader, type RideReads, type RideToolOp
 import { DEFAULT_ATHLETE_TIMEZONE } from "../src/metrics/dates.js";
 import { withDefaultToolArguments } from "../src/mcp/defaults.js";
 import { registerTools, type McpToolHandlers } from "../src/mcp/handlers.js";
-import { withRidePlanNames, withSessionRides, type SessionRide } from "../src/mcp/rideDays.js";
+import { withRidePlanNames, withSessionRides, type HistoryRow, type SessionRide } from "../src/mcp/rideDays.js";
 import {
   catchToolError,
   invalidIdError,
@@ -283,10 +283,13 @@ function createSupabaseHandlers(getIdentity: () => Promise<IdentityResult>): Mcp
           exercise_name: exercise_name ?? null,
         });
         if (error) return toolError(`get_workout_history failed: ${error.message}`);
-        // A ride session's rows gain its ride columns (AI-899): the RPC predates them.
+        // A ride session's rows gain its ride columns (AI-899), and a ride-only session's
+        // set-less row becomes one session entry (AI-904): the RPC predates them.
         if (!Array.isArray(data) || data.length === 0) return toolResult(data);
         try {
-          return toolResult(withSessionRides(data as { session_id: string }[], await rideSessions(client, start_date, end_date)));
+          return toolResult(
+            await withSessionRides(data as HistoryRow[], await rideSessions(client, start_date, end_date), () => listRidePlans(client)),
+          );
         } catch (e) {
           return toolError(`get_workout_history failed: ${e instanceof Error ? e.message : ((e as { message?: string })?.message ?? String(e))}`);
         }

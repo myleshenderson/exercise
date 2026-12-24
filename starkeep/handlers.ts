@@ -439,7 +439,8 @@ export function createStarkeepHandlers(data: DataLayer, rows: RowClient): McpToo
           },
           { start_date: start_date ?? null, end_date: end_date ?? null, exercise_name: exercise_name ?? null },
         );
-        return withSessionRides(history, rides);
+        // A ride-only session becomes one session entry with its plan name (AI-904), as in api/mcp.ts.
+        return withSessionRides(history, rides, () => data.listRidePlans());
       }),
 
     scheme_history_for_day_exercise: ({ workout_day_id, exercise_id }) =>
