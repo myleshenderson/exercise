@@ -4,7 +4,7 @@ A mobile-first web app (PWA) for logging weightlifting workouts. You build
 programs out of day templates, give each exercise on a day its own
 progressive set scheme, then log sessions set by set. The app shows your
 history per exercise and a summary after each session. It also runs an MCP
-server with 42 tools, so an AI client such as Claude can read your training
+server with 43 tools, so an AI client such as Claude can read your training
 data and rides and edit your plan.
 
 <img src="docs/images/home.png" alt="Home screen with today's planned workout" width="320">
@@ -86,7 +86,7 @@ The Starkeep deployments authenticate through the platform instead.
 
 <img src="docs/images/mcp.png" alt="MCP screen for creating a connector token" width="320">
 
-The 42 tools (the authoritative list is
+The 43 tools (the authoritative list is
 [`src/mcp/__fixtures__/tools-list.main.json`](src/mcp/__fixtures__/tools-list.main.json)):
 
 | Kind | Tools |
@@ -94,7 +94,7 @@ The 42 tools (the authoritative list is
 | Read (9) | `progression_for_exercise`, `sets_for_exercise`, `weekly_volume`, `training_gaps`, `get_day_templates`, `get_workout_history`, `scheme_history_for_day_exercise`, `adherence_for_day`, `list_exercises` |
 | Read: rides (8) | `list_activities`, `get_activity`, `activity_stats`, `training_load`, `power_curve`, `weight_history`, `sync_status`, `get_activity_streams` |
 | Ride plans (9) | `list_ride_plans`, `get_ride_plan`, `list_ride_plan_versions`, `create_ride_plan`, `edit_ride_plan`, `copy_ride_plan`, `rename_ride_plan`, `delete_ride_plan`, `restore_ride_plan_version` |
-| Write: day templates (7) | `create_day_template`, `rename_day_template`, `delete_day_template`, `add_exercise_to_day`, `remove_exercise_from_day`, `reorder_day_exercises`, `set_day_exercise_scheme` |
+| Write: day templates (8) | `create_day_template`, `set_day_ride_plan`, `rename_day_template`, `delete_day_template`, `add_exercise_to_day`, `remove_exercise_from_day`, `reorder_day_exercises`, `set_day_exercise_scheme` |
 | Write: exercises (3) | `create_exercise`, `update_exercise`, `delete_exercise` |
 | Write: programs (6) | `create_program`, `rename_program`, `delete_program`, `add_day_to_program`, `remove_day_from_program`, `reorder_program_days` |
 

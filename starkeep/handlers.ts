@@ -1,5 +1,5 @@
 /**
- * The Starkeep implementation of all 42 MCP tools (AI-604).
+ * The Starkeep implementation of all 43 MCP tools (AI-604).
  *
  * `api/mcp.ts` (the Supabase handler set) is the behavioural reference: same
  * validation, same lookups in the same order, same error texts, same output
@@ -64,6 +64,7 @@ import { compileIlike } from "../src/analysis/sqlSemantics.js";
 import { createRidePlanToolHandlers } from "../src/analysis/ridePlans/index.js";
 import { createRideToolHandlers, ftpInUseReader } from "../src/analysis/rides/index.js";
 import { DEFAULT_ATHLETE_TIMEZONE } from "../src/metrics/dates.js";
+import { withRidePlanNames, withSessionRides, type SessionRide } from "../src/mcp/rideDays.js";
 
 // ---- Starkeep rows (starkeep.manifest.json tables) --------------------------
 
@@ -129,6 +130,9 @@ interface SkSession extends Row {
   workout_day_id: string | null;
   performed_on: string;
   created_at: string;
+  /** AI-898: the ride a session completed and the version ridden; absent on a row written before the columns were declared. */
+  ride_plan_id?: string | null;
+  ride_plan_version?: number | null;
   /** AI-898: when a ride was finished; absent on a row written before the column was declared. */
   completed_at?: string | null;
 }
@@ -392,7 +396,7 @@ export function createStarkeepHandlers(data: DataLayer, rows: RowClient): McpToo
           rows.selectAll<SkSession>(T.sessions, { select: ["id", "workout_day_id", "completed_at"] }),
           rows.selectAll<SkSet>(T.sets, { select: ["session_id"] }),
         ]);
-        return getDayTemplates({
+        const templates = getDayTemplates({
           workoutDays: days.map((d) => ({ ...toDayRow(d), ride_plan_id: d.ride_plan_id ?? null })),
           programs: programs.map(toProgramRow),
           workoutDayExercises: links.map(toLinkRow),
@@ -400,13 +404,25 @@ export function createStarkeepHandlers(data: DataLayer, rows: RowClient): McpToo
           sessions: sessions.map((s) => ({ id: s.id, workout_day_id: s.workout_day_id ?? null, completed_at: s.completed_at ?? null })),
           sessionSets: sets.map((s) => ({ session_id: s.session_id })),
         });
+        // Each row gains its day's ride plan name (AI-899), as api/mcp.ts adds it.
+        return withRidePlanNames(templates, () => data.listRidePlans());
       }),
 
     get_workout_history: ({ start_date, end_date, exercise_name }) =>
       readTool("get_workout_history", async () => {
-        const sessions = (
-          await rows.selectAll<SkSession>(T.sessions, { where: dateWhere(start_date, end_date) })
-        ).map(toSessionRow);
+        const sessionRows = await rows.selectAll<SkSession>(T.sessions, { where: dateWhere(start_date, end_date) });
+        const sessions = sessionRows.map(toSessionRow);
+        // A ride session's ride columns (AI-899), as api/mcp.ts reads them from sessions.
+        const rides = new Map<string, SessionRide>();
+        for (const s of sessionRows) {
+          // Supabase's sessions_ride_plan_pair check keeps the two together; skip a row without both.
+          if (s.ride_plan_id == null || s.ride_plan_version == null) continue;
+          rides.set(s.id, {
+            ride_plan_id: s.ride_plan_id,
+            ride_plan_version: Number(s.ride_plan_version),
+            completed_at: s.completed_at == null ? null : asPgTimestamptz(s.completed_at),
+          });
+        }
         const sets = (await selectIn<SkSet>(rows, T.sets, "session_id", sessions.map((s) => s.id))).map(toSetRow);
         // Archived days included: the SQL joins them unfiltered, so a session
         // keeps its day's name after the day is deleted.
@@ -414,7 +430,7 @@ export function createStarkeepHandlers(data: DataLayer, rows: RowClient): McpToo
           selectIn<SkDay>(rows, T.days, "id", sessions.map((s) => s.workout_day_id), { select: ["id", "name"] }),
           selectIn<SkExercise>(rows, T.exercises, "id", sets.map((s) => s.exercise_id), { select: ["id", "name"] }),
         ]);
-        return getWorkoutHistory(
+        const history = getWorkoutHistory(
           {
             sessions,
             workoutDays: days.map((d) => ({ id: d.id, name: d.name })),
@@ -423,6 +439,7 @@ export function createStarkeepHandlers(data: DataLayer, rows: RowClient): McpToo
           },
           { start_date: start_date ?? null, end_date: end_date ?? null, exercise_name: exercise_name ?? null },
         );
+        return withSessionRides(history, rides);
       }),
 
     scheme_history_for_day_exercise: ({ workout_day_id, exercise_id }) =>
@@ -484,6 +501,22 @@ export function createStarkeepHandlers(data: DataLayer, rows: RowClient): McpToo
           exerciseIds: day.exerciseIds,
           programId: program_id ?? null,
         });
+      }),
+
+    set_day_ride_plan: ({ day_id, ride_plan_id }) =>
+      catchToolError("set_day_ride_plan", async () => {
+        const dayIdError = invalidIdError("set_day_ride_plan", "day_id", day_id);
+        if (dayIdError) return dayIdError;
+        if (ride_plan_id !== null) {
+          const planIdError = invalidIdError("set_day_ride_plan", "ride_plan_id", ride_plan_id);
+          if (planIdError) return planIdError;
+        }
+        const day = await findDay(day_id);
+        if (!day) return toolError(`set_day_ride_plan failed: Day template ${day_id} not found.`);
+        // Throws "Ride plan <id> not found" for a missing or deleted plan, as on Supabase.
+        const planId = ride_plan_id === null ? null : key(ride_plan_id);
+        await data.setDayRidePlan(day.id, planId);
+        return toolResult({ id: day.id, name: day.name, position: day.position, ride_plan_id: planId });
       }),
 
     rename_day_template: ({ day_id, name }) =>

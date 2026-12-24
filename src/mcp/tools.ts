@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { editOpSchema, ridePlanDefinitionInputSchema } from "../ridePlans/index.js";
 
-// The 42 MCP tools exposed by every backend (the Vercel/Supabase server in
+// The 43 MCP tools exposed by every backend (the Vercel/Supabase server in
 // api/mcp.ts today, Starkeep next): name, title, description and zod input shape.
 // Data access lives in each backend's McpToolHandlers (see ./handlers.ts); nothing
 // here may import from api/, src/data/ or @supabase/*. The ride plan tools' input shapes
@@ -18,7 +18,7 @@ import { editOpSchema, ridePlanDefinitionInputSchema } from "../ridePlans/index.
 // The ride plan format in a few lines, appended to the descriptions of the tools that read or
 // write a plan's tree (AI-895). Zones are COGGAN_POWER_ZONES (src/metrics/display.ts).
 const RIDE_PLAN_FORMAT =
-  "Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. Editing a section inside a repeat changes every repetition.";
+  "Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. skip_last must be less than the number of items in the repeat, so removing an item from a repeat that has skip_last may also need skip_last lowered in the same edit_ride_plan call. Editing a section inside a repeat changes every repetition.";
 
 export const TOOL_DEFINITIONS = [
   {
@@ -51,14 +51,14 @@ export const TOOL_DEFINITIONS = [
     name: "get_day_templates",
     title: "Day templates",
     description:
-      "The authenticated user's day templates with their ordered exercises and each exercise's day-specific progressive scheme, or its uniform defaults when none is set.",
+      "The authenticated user's day templates with their ordered exercises and each exercise's day-specific progressive scheme, or its uniform defaults when none is set. Each row also carries the day's ride plan: ride_plan_id and ride_plan_name (the plan's current name; both null for a day with no ride, and ride_plan_name \"(deleted plan)\" when the plan was deleted). Set it with set_day_ride_plan.",
     inputSchema: undefined,
   },
   {
     name: "get_workout_history",
     title: "Workout history",
     description:
-      "The authenticated user's full raw session history: every session with its date, associated day, and every logged set, unaggregated. Optionally filter by date range (start_date/end_date) and/or a partial exercise-name match; omit all filters for the full history.",
+      "The authenticated user's full raw session history: every session with its date, associated day, and every logged set, unaggregated. A ride session's rows also carry ride_plan_id, ride_plan_version (the version ridden) and completed_at. Optionally filter by date range (start_date/end_date) and/or a partial exercise-name match; omit all filters for the full history.",
     inputSchema: {
       start_date: z.string().optional().describe("Only include sessions performed on or after this date (YYYY-MM-DD)."),
       end_date: z.string().optional().describe("Only include sessions performed on or before this date (YYYY-MM-DD)."),
@@ -89,6 +89,16 @@ export const TOOL_DEFINITIONS = [
     description:
       "Creates a new, empty day template for the authenticated user. Returns the new day, including its id. If program_id is given, appends the day to the end of that program.",
     inputSchema: { name: z.string(), program_id: z.string().optional() },
+  },
+  {
+    name: "set_day_ride_plan",
+    title: "Set day ride plan",
+    description:
+      "Sets the ride plan a day template belonging to the authenticated user runs (ride_plan_id from list_ride_plans), or clears it with ride_plan_id null. A day can hold exercises, a ride, or both. A ride day is completed by running the ride in the app's timer, which records the session; get_day_templates shows each day's ride_plan_id and ride_plan_name. The plan must exist and not be deleted. Returns the day with its ride_plan_id.",
+    inputSchema: {
+      day_id: z.string(),
+      ride_plan_id: z.string().nullable().describe("The ride plan the day runs, or null to clear it."),
+    },
   },
   {
     name: "rename_day_template",
@@ -369,7 +379,7 @@ export const TOOL_DEFINITIONS = [
     name: "delete_ride_plan",
     title: "Delete ride plan",
     description:
-      "Soft-deletes a ride plan: it disappears from list_ride_plans and every other ride plan tool, but its versions are kept, not erased.",
+      "Soft-deletes a ride plan: it disappears from list_ride_plans and every other ride plan tool, but its versions are kept, not erased. A plan a day template still runs cannot be deleted: clear it from that day with set_day_ride_plan (ride_plan_id null) first.",
     inputSchema: { plan_id: z.string() },
   },
   {

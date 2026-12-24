@@ -48,6 +48,8 @@ type FakeTableName =
   | "workout_day_exercise_scheme_history"
   | "programs"
   | "session_sets"
+  | "sessions"
+  | "ride_plan_heads"
   | (typeof RIDE_TABLES)[number];
 
 const TABLES: Record<FakeTableName, FakeRow[]> = {
@@ -57,6 +59,9 @@ const TABLES: Record<FakeTableName, FakeRow[]> = {
   workout_day_exercise_scheme_history: [],
   programs: [],
   session_sets: [],
+  // AI-899: get_workout_history reads ride sessions' columns; get_day_templates reads plan names.
+  sessions: [],
+  ride_plan_heads: [],
   external_activities: [],
   activity_streams: [],
   body_weights: [],
@@ -85,6 +90,7 @@ type FakeMode = "list" | "single" | "maybeSingle";
 // both already belong to that same caller (0003_harden_child_rls.sql).
 class FakeQuery implements PromiseLike<FakeResult> {
   private filters: Array<[string, unknown]> = [];
+  private notNull: string[] = [];
   private bounds: Array<[string, "gte" | "lte", string | number]> = [];
   private orders: Array<{ col: string; asc: boolean }> = [];
   private limitN?: number;
@@ -110,6 +116,12 @@ class FakeQuery implements PromiseLike<FakeResult> {
   }
   is(col: string, val: unknown): this {
     this.filters.push([col, val]);
+    return this;
+  }
+  // Only `.not(col, "is", null)` is used.
+  not(col: string, op: string, val: unknown): this {
+    if (op !== "is" || val !== null) throw new Error(`FakeQuery.not(${col}, ${op}, ${String(val)}) is not supported`);
+    this.notNull.push(col);
     return this;
   }
   gte(col: string, val: string | number): this {
@@ -153,6 +165,7 @@ class FakeQuery implements PromiseLike<FakeResult> {
     let out = rows.filter(
       (r) =>
         this.filters.every(([col, val]) => (val === null ? r[col] === null || r[col] === undefined : r[col] === val)) &&
+        this.notNull.every((col) => r[col] !== null && r[col] !== undefined) &&
         // Timestamps here are all UTC ISO strings of one shape, so they compare as text.
         this.bounds.every(([col, op, val]) => {
           const v = r[col] as string | number;
@@ -248,6 +261,7 @@ function fakeFrom(tableName: FakeTableName, callerId: string | undefined) {
       delete: () => stub,
       eq: () => stub,
       is: () => stub,
+      not: () => stub,
       gte: () => stub,
       lte: () => stub,
       order: () => stub,
@@ -361,6 +375,11 @@ const FIXTURES: Record<
     ],
   },
 };
+
+/** get_day_templates rows as the tool prints them for days with no ride plan (AI-899). */
+function noRide(rows: unknown): unknown {
+  return (rows as Record<string, unknown>[]).map((r) => ({ ...r, ride_plan_id: null, ride_plan_name: null }));
+}
 
 function seedSession(userId: string, bearerToken: string): void {
   const id = `row-${userId}`;
@@ -477,6 +496,8 @@ describe("api/mcp handler", () => {
     TABLES.programs.length = 0;
     TABLES.workout_day_exercise_scheme_history.length = 0;
     TABLES.session_sets.length = 0;
+    TABLES.sessions.length = 0;
+    TABLES.ride_plan_heads.length = 0;
     for (const t of RIDE_TABLES) TABLES[t].length = 0;
     tableReads.length = 0;
     rangeRequests.length = 0;
@@ -551,6 +572,7 @@ describe("api/mcp handler", () => {
       "restore_ride_plan_version",
       "scheme_history_for_day_exercise",
       "set_day_exercise_scheme",
+      "set_day_ride_plan",
       "sets_for_exercise",
       "sync_status",
       "training_gaps",
@@ -611,6 +633,7 @@ describe("api/mcp handler", () => {
       "restore_ride_plan_version",
       "scheme_history_for_day_exercise",
       "set_day_exercise_scheme",
+      "set_day_ride_plan",
       "sets_for_exercise",
       "sync_status",
       "training_gaps",
@@ -705,8 +728,8 @@ describe("api/mcp handler", () => {
     expect(weeklyB.content).toEqual([{ type: "text", text: JSON.stringify(FIXTURES["user-b"].weekly_volume, null, 2) }]);
     expect(gapsA.content).toEqual([{ type: "text", text: JSON.stringify(FIXTURES["user-a"].training_gaps, null, 2) }]);
     expect(gapsB.content).toEqual([{ type: "text", text: JSON.stringify(FIXTURES["user-b"].training_gaps, null, 2) }]);
-    expect(templatesA.content).toEqual([{ type: "text", text: JSON.stringify(FIXTURES["user-a"].get_day_templates, null, 2) }]);
-    expect(templatesB.content).toEqual([{ type: "text", text: JSON.stringify(FIXTURES["user-b"].get_day_templates, null, 2) }]);
+    expect(templatesA.content).toEqual([{ type: "text", text: JSON.stringify(noRide(FIXTURES["user-a"].get_day_templates), null, 2) }]);
+    expect(templatesB.content).toEqual([{ type: "text", text: JSON.stringify(noRide(FIXTURES["user-b"].get_day_templates), null, 2) }]);
     expect(historyA.content).toEqual([{ type: "text", text: JSON.stringify(FIXTURES["user-a"].get_workout_history, null, 2) }]);
     expect(historyB.content).toEqual([{ type: "text", text: JSON.stringify(FIXTURES["user-b"].get_workout_history, null, 2) }]);
     expect(schemeHistoryA.content).toEqual([{ type: "text", text: JSON.stringify(FIXTURES["user-a"].scheme_history_for_day_exercise, null, 2) }]);
@@ -863,6 +886,130 @@ describe("api/mcp handler", () => {
         { type: "text", text: "rename_day_template failed: Day template 99999999-9999-4999-8999-999999999999 not found." },
       ]);
 
+      await client.close();
+    });
+
+    // AI-899: ride days.
+    const PLAN_A = "aaaa0000-0000-4000-8000-000000000001";
+    const PLAN_B = "bbbb0000-0000-4000-8000-000000000001";
+    function seedPlanHead(userId: string, planId: string, name: string): void {
+      TABLES.ride_plan_heads.push({
+        id: planId, user_id: userId, plan_id: planId, version: 2, name, definition: { format: 1, items: [] },
+        change: "rename", created_at: "2026-12-01T00:00:00+00:00", plan_created_at: "2026-11-01T00:00:00+00:00",
+      });
+    }
+
+    it("set_day_ride_plan sets and clears the caller's own day's plan", async () => {
+      seedDay("user-a", "11111111-1111-4111-8111-111111111111", "Push", 3);
+      seedPlanHead("user-a", PLAN_A, "Zone 4 intervals");
+      const client = await connectAs("token-a");
+
+      const set = await client.callTool({ name: "set_day_ride_plan", arguments: { day_id: "11111111-1111-4111-8111-111111111111", ride_plan_id: PLAN_A } });
+      expect(set.isError).not.toBe(true);
+      expect(set.content).toEqual([
+        { type: "text", text: JSON.stringify({ id: "11111111-1111-4111-8111-111111111111", name: "Push", position: 3, ride_plan_id: PLAN_A }, null, 2) },
+      ]);
+      expect(TABLES.workout_days[0]!.ride_plan_id).toBe(PLAN_A);
+
+      const cleared = await client.callTool({ name: "set_day_ride_plan", arguments: { day_id: "11111111-1111-4111-8111-111111111111", ride_plan_id: null } });
+      expect(cleared.isError).not.toBe(true);
+      expect(TABLES.workout_days[0]!.ride_plan_id).toBeNull();
+
+      await client.close();
+    });
+
+    it("set_day_ride_plan cannot touch another user's day or use another user's plan", async () => {
+      seedDay("user-a", "11111111-1111-4111-8111-111111111111", "Push");
+      seedDay("user-b", "22222222-2222-4222-8222-222222222222", "Pull");
+      seedPlanHead("user-a", PLAN_A, "Mine");
+      seedPlanHead("user-b", PLAN_B, "Theirs");
+      const client = await connectAs("token-a");
+
+      const otherDay = await client.callTool({ name: "set_day_ride_plan", arguments: { day_id: "22222222-2222-4222-8222-222222222222", ride_plan_id: PLAN_A } });
+      expect(otherDay.isError).toBe(true);
+      expect(otherDay.content).toEqual([
+        { type: "text", text: "set_day_ride_plan failed: Day template 22222222-2222-4222-8222-222222222222 not found." },
+      ]);
+      const otherPlan = await client.callTool({ name: "set_day_ride_plan", arguments: { day_id: "11111111-1111-4111-8111-111111111111", ride_plan_id: PLAN_B } });
+      expect(otherPlan.isError).toBe(true);
+      expect(otherPlan.content).toEqual([{ type: "text", text: `set_day_ride_plan failed: Ride plan ${PLAN_B} not found` }]);
+      const badId = await client.callTool({ name: "set_day_ride_plan", arguments: { day_id: "11111111-1111-4111-8111-111111111111", ride_plan_id: "Mine" } });
+      expect(badId.content).toEqual([{ type: "text", text: 'set_day_ride_plan failed: expected a UUID for ride_plan_id, got "Mine".' }]);
+      expect(TABLES.workout_days.map((d) => d.ride_plan_id ?? null)).toEqual([null, null]);
+
+      await client.close();
+    });
+
+    it("get_day_templates names each day's plan from the caller's live plans, \"(deleted plan)\" otherwise", async () => {
+      seedPlanHead("user-a", PLAN_A, "Zone 4 intervals");
+      seedPlanHead("user-b", PLAN_B, "Theirs");
+      const fixture = FIXTURES["user-a"];
+      const original = fixture.get_day_templates;
+      fixture.get_day_templates = [
+        { workout_day_id: "11111111-1111-4111-8111-111111111111", workout_day_name: "Push", ride_plan_id: PLAN_A },
+        { workout_day_id: "33333333-3333-4333-8333-333333333333", workout_day_name: "Gone", ride_plan_id: PLAN_B },
+        { workout_day_id: "44444444-4444-4444-8444-444444444444", workout_day_name: "Legs", ride_plan_id: null },
+      ];
+      try {
+        const client = await connectAs("token-a");
+        const result = await client.callTool({ name: "get_day_templates", arguments: {} });
+        expect(result.isError).not.toBe(true);
+        const rows = JSON.parse((result.content as { text: string }[])[0]!.text) as Record<string, unknown>[];
+        // PLAN_B is user-b's: not among user-a's live plans, so it reads as deleted.
+        expect(rows.map((r) => [r.ride_plan_id, r.ride_plan_name])).toEqual([
+          [PLAN_A, "Zone 4 intervals"],
+          [PLAN_B, "(deleted plan)"],
+          [null, null],
+        ]);
+        await client.close();
+      } finally {
+        fixture.get_day_templates = original;
+      }
+    });
+
+    it("get_workout_history adds the caller's ride sessions' plan, version and completed_at", async () => {
+      TABLES.sessions.push(
+        { id: "sess-a", user_id: "user-a", ride_plan_id: PLAN_A, ride_plan_version: 2, completed_at: "2026-08-24T18:00:00+00:00" },
+        { id: "sess-b", user_id: "user-b", ride_plan_id: PLAN_B, ride_plan_version: 1, completed_at: "2026-08-26T18:00:00+00:00" },
+      );
+      const clientA = await connectAs("token-a");
+      const clientB = await connectAs("token-b");
+      const historyA = await clientA.callTool({ name: "get_workout_history", arguments: {} });
+      const historyB = await clientB.callTool({ name: "get_workout_history", arguments: {} });
+      expect(historyA.content).toEqual([
+        {
+          type: "text",
+          text: JSON.stringify(
+            [{ ...(FIXTURES["user-a"].get_workout_history as object[])[0], ride_plan_id: PLAN_A, ride_plan_version: 2, completed_at: "2026-08-24T18:00:00+00:00" }],
+            null,
+            2,
+          ),
+        },
+      ]);
+      expect(JSON.parse((historyB.content as { text: string }[])[0]!.text)).toEqual([
+        { ...(FIXTURES["user-b"].get_workout_history as object[])[0], ride_plan_id: PLAN_B, ride_plan_version: 1, completed_at: "2026-08-26T18:00:00+00:00" },
+      ]);
+      await clientA.close();
+      await clientB.close();
+    });
+
+    it("get_workout_history bounds the ride session read by the date range", async () => {
+      TABLES.sessions.push({ id: "sess-a", user_id: "user-a", performed_on: "2026-08-24", ride_plan_id: PLAN_A, ride_plan_version: 2, completed_at: null });
+      const client = await connectAs("token-a");
+      // The fake RPC ignores the range; the session read applies it, so sess-a (08-24) is not read.
+      const outside = await client.callTool({ name: "get_workout_history", arguments: { start_date: "2026-08-25" } });
+      expect(JSON.parse((outside.content as { text: string }[])[0]!.text)[0]).not.toHaveProperty("ride_plan_id");
+      const inside = await client.callTool({ name: "get_workout_history", arguments: { start_date: "2026-08-24", end_date: "2026-08-24" } });
+      expect(JSON.parse((inside.content as { text: string }[])[0]!.text)[0]).toMatchObject({ ride_plan_id: PLAN_A, ride_plan_version: 2, completed_at: null });
+      await client.close();
+    });
+
+    it("get_workout_history surfaces a failed ride session read", async () => {
+      forcedError = { table: "sessions", op: "select", message: "simulated postgres failure" };
+      const client = await connectAs("token-a");
+      const result = await client.callTool({ name: "get_workout_history", arguments: {} });
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([{ type: "text", text: "get_workout_history failed: simulated postgres failure" }]);
       await client.close();
     });
 
