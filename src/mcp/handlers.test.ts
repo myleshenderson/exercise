@@ -41,12 +41,22 @@ const EXPECTED_TOOL_NAMES = [
   "weight_history",
   "sync_status",
   "get_activity_streams",
+  "list_ride_plans",
+  "get_ride_plan",
+  "list_ride_plan_versions",
+  "create_ride_plan",
+  "edit_ride_plan",
+  "copy_ride_plan",
+  "rename_ride_plan",
+  "delete_ride_plan",
+  "restore_ride_plan_version",
 ] as const;
 
 // tools/list exactly as api/mcp.ts on main (96f3b39) returned it, captured once
 // before the AI-589 extraction, then regenerated from tools/list when AI-654
 // appended the seven ride tools (the first 25 entries are unchanged), and again when
-// AI-889 appended get_activity_streams (the first 32 are unchanged). Any drift in
+// AI-889 appended get_activity_streams (the first 32 are unchanged), and again when
+// AI-895 appended the nine ride plan tools (the first 33 are unchanged). Any drift in
 // a name, title, description, schema or order fails the comparison below.
 const MAIN_TOOLS_LIST: unknown = JSON.parse(mainToolsListJson);
 
@@ -72,7 +82,7 @@ async function connect(handlers: McpToolHandlers): Promise<Client> {
 }
 
 describe("registerTools", () => {
-  it("registers exactly the 33 tools, in the order main registers them", async () => {
+  it("registers exactly the 42 tools, in the order main registers them", async () => {
     const server = new McpServer({ name: "exercise-mcp", version: "0.1.0" });
     const registerTool = vi.spyOn(server, "registerTool");
     registerTools(server, stubHandlers());
@@ -91,6 +101,42 @@ describe("registerTools", () => {
     const result = await client.listTools();
     expect(result.tools.map((t) => t.name)).toEqual(EXPECTED_TOOL_NAMES);
     expect(result).toEqual(MAIN_TOOLS_LIST);
+    await client.close();
+  });
+
+  it("create_ride_plan's tools/list schema carries the nested item shape (a repeat holds items of the same shape)", async () => {
+    const client = await connect(stubHandlers());
+    const { tools } = await client.listTools();
+    const schema = tools.find((t) => t.name === "create_ride_plan")!.inputSchema as unknown as {
+      properties: { definition: { properties: { items: { items: { $ref: string } } } } };
+      definitions: Record<string, { anyOf: { properties: Record<string, { const?: string; items?: { $ref: string } }> }[] }>;
+    };
+    const ref = schema.properties.definition.properties.items.items.$ref;
+    const item = schema.definitions[ref.replace("#/definitions/", "")];
+    const [section, repeat] = item.anyOf;
+    expect(section.properties.type.const).toBe("section");
+    expect(Object.keys(section.properties)).toEqual(["type", "duration_s", "name", "cue", "power", "cadence"]);
+    expect(repeat.properties.type.const).toBe("repeat");
+    expect(Object.keys(repeat.properties)).toEqual(["type", "count", "skip_last", "name", "items"]);
+    expect(repeat.properties.items.items!.$ref).toBe(ref);
+    await client.close();
+  });
+
+  it("passes a nested ride plan definition through to create_ride_plan's handler", async () => {
+    const handlers = stubHandlers();
+    const client = await connect(handlers);
+    const definition = {
+      format: 1,
+      items: [{ type: "repeat", count: 3, items: [{ type: "repeat", count: 2, items: [{ type: "section", duration_s: 60, power: { kind: "zone", zone: 4 } }] }] }],
+    };
+    await client.callTool({ name: "create_ride_plan", arguments: { name: "Nested", definition } });
+    expect(handlers.create_ride_plan).toHaveBeenCalledWith({ name: "Nested", definition });
+    const bad = await client.callTool({
+      name: "create_ride_plan",
+      arguments: { name: "Bad", definition: { format: 1, items: [{ type: "repeat", count: 2, items: [{ type: "lap" }] }] } },
+    });
+    expect(bad.isError).toBe(true);
+    expect(handlers.create_ride_plan).toHaveBeenCalledTimes(1);
     await client.close();
   });
 
@@ -139,7 +185,7 @@ describe("registerTools", () => {
 // Type-level contract: checked by `npm run typecheck` (tsc --noEmit covers src/**,
 // test files included), where an unused @ts-expect-error is itself an error.
 describe("McpToolHandlers type", () => {
-  it("has exactly the ToolName keys, and ToolName is exactly the 32 tool names", () => {
+  it("has exactly the ToolName keys, and ToolName is exactly the 42 tool names", () => {
     expectTypeOf<keyof McpToolHandlers>().toEqualTypeOf<ToolName>();
     expectTypeOf<ToolName>().toEqualTypeOf<(typeof EXPECTED_TOOL_NAMES)[number]>();
   });

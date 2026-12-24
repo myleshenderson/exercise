@@ -282,6 +282,39 @@ function ftpNow(
   return { eftpW: eftp(rides, today), ftpW: resolved.ftpW, source: resolved.source };
 }
 
+/** The reads `readFtpInUse` needs. */
+export type FtpReads = Pick<RideReads, "getAthleteSettings" | "listFtpHistory" | "listExternalActivities">;
+
+/** The FTP in use today, as `power_curve` reports it (`ftp_w`, `ftp_source`). */
+export interface FtpInUse {
+  /** Whole watts, or null when no FTP is known. */
+  ftp_w: number | null;
+  /** "manual", an FTP history entry's source (e.g. `peloton_test`), "estimated", or null. */
+  source: string | null;
+}
+
+/**
+ * The FTP in use on `today` (decision 10, `ftpNow`): the manual FTP or the history entry in
+ * force; the activities are read only for the estimate, when there is neither (eFTP only looks
+ * at the last 90 days, every row). `weight_history` and the ride plan tools (AI-895) report it;
+ * `power_curve` reports the same value through `ftpNow` over every row.
+ */
+export async function readFtpInUse(reads: FtpReads, today: string): Promise<FtpInUse> {
+  const [settings, history] = await Promise.all([reads.getAthleteSettings(), reads.listFtpHistory()]);
+  let ftp = resolveFtp(endOfDay(today), { settings, ftpHistory: history, priorRides: [] });
+  if (ftp.ftpW === null) {
+    const recent = await reads.listExternalActivities({ from: startOfDay(addDays(today, -EFTP_WINDOW_DAYS)) });
+    ftp = ftpNow(recent, settings, history, today);
+  }
+  return { ftp_w: ftp.ftpW, source: ftp.source };
+}
+
+/** `readFtpInUse` for "today" in the athlete's time zone, as the ride tools take it. */
+export function ftpInUseReader(reads: FtpReads, opts: RideToolOptions): () => Promise<FtpInUse> {
+  const clock = opts.now ?? (() => new Date());
+  return () => readFtpInUse(reads, todayIn(opts.defaultTimeZone, clock().getTime()));
+}
+
 function weighIns(rows: readonly BodyWeight[]) {
   return rows.map((w) => ({ measuredAt: w.measuredAt, weightKg: w.weightKg }));
 }
@@ -578,21 +611,13 @@ export function createRideToolHandlers(withReads: WithRideReads, opts: RideToolO
       const days = intParam("weight_history", "days", input.days, 7, 3650, DEFAULT_WEIGHT_DAYS);
       const daysFrom = addDays(today, -(days - 1));
       // The 4-week change compares with the 7 days ending 28 days ago.
-      const [weights, settings, history] = await Promise.all([
+      const [weights, ftp] = await Promise.all([
         reads.listBodyWeights(startOfDay(minDate(daysFrom, addDays(today, -34))), endOfDay(today)),
-        reads.getAthleteSettings(),
-        reads.listFtpHistory(),
+        readFtpInUse(reads, today),
       ]);
-      // The manual FTP or the history entry in force; the activities are read only for the
-      // estimate, when there is neither (eFTP only looks at the last 90 days, every row).
-      let ftp = resolveFtp(endOfDay(today), { settings, ftpHistory: history, priorRides: [] });
-      if (ftp.ftpW === null) {
-        const recent = await reads.listExternalActivities({ from: startOfDay(addDays(today, -EFTP_WINDOW_DAYS)) });
-        ftp = ftpNow(recent, settings, history, today);
-      }
       const trend = weightTrend(weighIns(weights), today);
       const rate = weightRatePerWeek(trend);
-      const wkg = wPerKg(ftp.ftpW, trend.avg7Kg);
+      const wkg = wPerKg(ftp.ftp_w, trend.avg7Kg);
       const fromMs = Date.parse(startOfDay(daysFrom));
       return toolResult({
         weigh_ins: weights
@@ -604,7 +629,7 @@ export function createRideToolHandlers(withReads: WithRideReads, opts: RideToolO
         change_4w_lb: convert(trend.change4wKg, kgToLb),
         rate_per_week_kg: r1(rate),
         rate_per_week_lb: convert(rate, kgToLb),
-        ftp_w: r1(ftp.ftpW),
+        ftp_w: r1(ftp.ftp_w),
         ftp_source: ftp.source,
         w_per_kg: r1(wkg),
         w_per_kg_band: wPerKgBand(wkg),

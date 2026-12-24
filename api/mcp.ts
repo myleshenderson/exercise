@@ -32,8 +32,15 @@ import {
   listFtpHistory,
   listDailyTrainingLoad,
   listSyncState,
+  listRidePlans,
+  getRidePlan,
+  listRidePlanVersions,
+  createRidePlan,
+  addRidePlanVersion,
+  deleteRidePlan,
 } from "../src/data/supabase.js";
-import { createRideToolHandlers, type RideReads } from "../src/analysis/rides/index.js";
+import { createRidePlanToolHandlers, type RidePlanPort } from "../src/analysis/ridePlans/index.js";
+import { createRideToolHandlers, ftpInUseReader, type RideReads, type RideToolOptions } from "../src/analysis/rides/index.js";
 import { DEFAULT_ATHLETE_TIMEZONE } from "../src/metrics/dates.js";
 import { withDefaultToolArguments } from "../src/mcp/defaults.js";
 import { registerTools, type McpToolHandlers } from "../src/mcp/handlers.js";
@@ -136,6 +143,21 @@ function rideReads(client: SupabaseClient): RideReads {
   };
 }
 
+// The ride plan tools' port (AI-895): the src/data/supabase.ts ride plan functions over the
+// same user-scoped client, so RLS confines every read and write to the caller's plans, and
+// the FTP in use as power_curve reports it, from that client's ride reads.
+function ridePlanPort(client: SupabaseClient, opts: RideToolOptions): RidePlanPort {
+  return {
+    listRidePlans: () => listRidePlans(client),
+    getRidePlan: (planId, version) => getRidePlan(client, planId, version),
+    listRidePlanVersions: (planId) => listRidePlanVersions(client, planId),
+    createRidePlan: (input) => createRidePlan(client, input),
+    addRidePlanVersion: (input) => addRidePlanVersion(client, input),
+    deleteRidePlan: (planId) => deleteRidePlan(client, planId),
+    getFtp: ftpInUseReader(rideReads(client), opts),
+  };
+}
+
 // Just enough of the row to validate a rep-range patch against whichever bound the
 // caller didn't supply, without pulling in supabase.ts's private toExercise mapping.
 async function findExerciseRepRange(
@@ -170,12 +192,17 @@ function createSupabaseHandlers(getIdentity: () => Promise<IdentityResult>): Mcp
     return withIdentity((accessToken) => catchToolError(toolName, () => run(accessToken)));
   }
 
+  const rideOptions: RideToolOptions = { defaultTimeZone: process.env.SYNC_DEFAULT_TIMEZONE ?? DEFAULT_ATHLETE_TIMEZONE };
+
   return {
     // The seven ride analytics read tools, shared with Starkeep (src/analysis/rides).
     // "Today" is the athlete's day in the zone sync files daily_training_load in.
-    ...createRideToolHandlers((run) => withIdentity((accessToken) => run(rideReads(createUserScopedClient(accessToken)))), {
-      defaultTimeZone: process.env.SYNC_DEFAULT_TIMEZONE ?? DEFAULT_ATHLETE_TIMEZONE,
-    }),
+    ...createRideToolHandlers((run) => withIdentity((accessToken) => run(rideReads(createUserScopedClient(accessToken)))), rideOptions),
+    // The nine ride plan tools (AI-895), shared with Starkeep (src/analysis/ridePlans); their
+    // errors go through catchToolError there, as withWriteTool's do here.
+    ...createRidePlanToolHandlers((run) =>
+      withIdentity((accessToken) => run(ridePlanPort(createUserScopedClient(accessToken), rideOptions))),
+    ),
     progression_for_exercise: async ({ exercise_name }) =>
       withIdentity(async (accessToken) => {
         const { data, error } = await createUserScopedClient(accessToken).rpc("progression_for_exercise", {

@@ -764,6 +764,670 @@
       "execution": {
         "taskSupport": "forbidden"
       }
+    },
+    {
+      "name": "list_ride_plans",
+      "title": "List ride plans",
+      "description": "The authenticated user's saved ride plans (structured indoor rides: timed sections and repeats with power, cadence and cues), newest first: each plan's plan_id, name, current version, total time (total_s and h:mm:ss), step count (the sections a rider goes through, repeats expanded) and time in each power zone. Deleted plans are not listed. Use get_ride_plan for a plan's full tree.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "get_ride_plan",
+      "title": "Get ride plan",
+      "description": "One ride plan in full, targeted by plan_id (from list_ride_plans), at its current version or at `version`: every section and repeat with its id, duration, power target (as stored, its zone, its % FTP range, and watts at the FTP in use now, as power_curve reports it), cadence and cue; the totals, step count and time in each zone; and the FTP used. Watts are computed on every read, so a new FTP changes them; with no FTP the targets are % FTP only and ftp_note says FTP is not set. Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. Editing a section inside a repeat changes every repetition.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "version": {
+            "description": "The version to read, an integer of at least 1; omit for the current version.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "list_ride_plan_versions",
+      "title": "List ride plan versions",
+      "description": "Every saved version of one ride plan, newest first: version, name, change (create, edit, rename, restore vN, copy of <plan_id> vN), created_at and total time. Versions are immutable: every write saves a new one, and restore_ride_plan_version brings an old one back as a new version.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "create_ride_plan",
+      "title": "Create ride plan",
+      "description": "Creates a ride plan from `definition` (the format below, without ids): validates it, gives every section and repeat an id, and saves it as version 1. All or nothing: an invalid plan saves nothing and the error lists every problem. With dry_run nothing is saved. The reply is the resulting plan as get_ride_plan shows it, with saved (true or false). Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. Editing a section inside a repeat changes every repetition.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The plan's name, 1 to 80 characters."
+          },
+          "definition": {
+            "type": "object",
+            "properties": {
+              "format": {
+                "type": "number",
+                "const": 1
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/__schema0"
+                }
+              }
+            },
+            "required": [
+              "format",
+              "items"
+            ]
+          },
+          "dry_run": {
+            "description": "Validate and show the resulting plan without saving it.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "definition"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "__schema0": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "section"
+                  },
+                  "duration_s": {
+                    "type": "number"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "cue": {
+                    "type": "string"
+                  },
+                  "power": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "zone"
+                          },
+                          "zone": {
+                            "type": "number",
+                            "enum": [
+                              1,
+                              2,
+                              3,
+                              4,
+                              5,
+                              6,
+                              7
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "zone"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "pct"
+                          },
+                          "min_pct": {
+                            "type": "number"
+                          },
+                          "max_pct": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "min_pct",
+                          "max_pct"
+                        ]
+                      }
+                    ]
+                  },
+                  "cadence": {
+                    "type": "object",
+                    "properties": {
+                      "min_rpm": {
+                        "type": "number"
+                      },
+                      "max_rpm": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "min_rpm",
+                      "max_rpm"
+                    ]
+                  }
+                },
+                "required": [
+                  "type",
+                  "duration_s"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "repeat"
+                  },
+                  "count": {
+                    "type": "number"
+                  },
+                  "skip_last": {
+                    "type": "number"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/definitions/__schema0"
+                    }
+                  }
+                },
+                "required": [
+                  "type",
+                  "count",
+                  "items"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "edit_ride_plan",
+      "title": "Edit ride plan",
+      "description": "Applies every op in `ops`, in order, to a ride plan's current version and saves the result as a new version (change \"edit\"). Ops: update {op: \"update\", id, set: {duration_s, name, cue, power, cadence (null clears power or cadence) for a section; count, skip_last, name for a repeat}}; insert {op: \"insert\", parent_id (a repeat's id, or null for the top level), index? (default the end), item (a section or repeat without ids)}; move {op: \"move\", id, parent_id, index?}; remove {op: \"remove\", id}. Ids come from get_ride_plan. A section inside a repeat is stored once, so editing it changes every repetition: one update of the rest section of a 7 × (effort, rest) repeat sets all six rests. All or nothing: if any op or the resulting plan is invalid, nothing is saved and the error lists every problem with the id it is about. With expected_version, the edit fails with a conflict when the plan is no longer at that version (re-read it and apply the change again). With dry_run nothing is saved. The reply is the resulting plan as get_ride_plan shows it, with saved and the new version number. Format: {format: 1, items: [...]}. An item is a section {type: \"section\", duration_s (whole seconds), name?, cue? (text shown during it), power?, cadence?} or a repeat {type: \"repeat\", count, skip_last?, name?, items: [...]}; repeats nest. power is a zone {kind: \"zone\", zone: 1 to 7} or a % FTP range {kind: \"pct\", min_pct, max_pct} (inclusive; write a single value as a range, e.g. 93 to 97). Zones 1 to 7 by % FTP lower edge: Z1 0, Z2 56, Z3 76, Z4 91, Z5 106, Z6 121, Z7 151; each zone runs from its lower edge up to, but not including, the next zone's lower edge, and Z7 is open-ended. cadence is {min_rpm, max_rpm} (inclusive). skip_last drops that many trailing items from a repeat's final repetition, so 7 efforts with 6 rests between is one repeat {count: 7, skip_last: 1, items: [effort, rest]}. Editing a section inside a repeat changes every repetition.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "ops": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "const": "update"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "set": {
+                      "type": "object",
+                      "properties": {
+                        "duration_s": {
+                          "type": "number"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "cue": {
+                          "type": "string"
+                        },
+                        "power": {
+                          "anyOf": [
+                            {
+                              "oneOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "const": "zone"
+                                    },
+                                    "zone": {
+                                      "type": "number",
+                                      "enum": [
+                                        1,
+                                        2,
+                                        3,
+                                        4,
+                                        5,
+                                        6,
+                                        7
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "zone"
+                                  ]
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "const": "pct"
+                                    },
+                                    "min_pct": {
+                                      "type": "number"
+                                    },
+                                    "max_pct": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "min_pct",
+                                    "max_pct"
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "cadence": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "min_rpm": {
+                                  "type": "number"
+                                },
+                                "max_rpm": {
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "min_rpm",
+                                "max_rpm"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "count": {
+                          "type": "number"
+                        },
+                        "skip_last": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "op",
+                    "id",
+                    "set"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "const": "insert"
+                    },
+                    "parent_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "index": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "item": {
+                      "$ref": "#/definitions/__schema0"
+                    }
+                  },
+                  "required": [
+                    "op",
+                    "parent_id",
+                    "item"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "const": "move"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "parent_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "index": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "op",
+                    "id",
+                    "parent_id"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "const": "remove"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "op",
+                    "id"
+                  ]
+                }
+              ]
+            },
+            "description": "The edits, applied in order to a copy; at least one."
+          },
+          "expected_version": {
+            "description": "The version the ops were written against (from get_ride_plan); the edit fails with a conflict when the plan has moved on.",
+            "type": "number"
+          },
+          "dry_run": {
+            "description": "Apply and validate the ops and show the result without saving it.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plan_id",
+          "ops"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "__schema0": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "section"
+                  },
+                  "duration_s": {
+                    "type": "number"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "cue": {
+                    "type": "string"
+                  },
+                  "power": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "zone"
+                          },
+                          "zone": {
+                            "type": "number",
+                            "enum": [
+                              1,
+                              2,
+                              3,
+                              4,
+                              5,
+                              6,
+                              7
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "zone"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "pct"
+                          },
+                          "min_pct": {
+                            "type": "number"
+                          },
+                          "max_pct": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "min_pct",
+                          "max_pct"
+                        ]
+                      }
+                    ]
+                  },
+                  "cadence": {
+                    "type": "object",
+                    "properties": {
+                      "min_rpm": {
+                        "type": "number"
+                      },
+                      "max_rpm": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "min_rpm",
+                      "max_rpm"
+                    ]
+                  }
+                },
+                "required": [
+                  "type",
+                  "duration_s"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "repeat"
+                  },
+                  "count": {
+                    "type": "number"
+                  },
+                  "skip_last": {
+                    "type": "number"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/definitions/__schema0"
+                    }
+                  }
+                },
+                "required": [
+                  "type",
+                  "count",
+                  "items"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "copy_ride_plan",
+      "title": "Copy ride plan",
+      "description": "Creates a new ride plan whose version 1 is a version of another plan (its current version unless `version` is given), with the same section and repeat ids; change \"copy of <plan_id> v<n>\". The name defaults to \"<name> (copy)\". The reply is the new plan as get_ride_plan shows it, with saved.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "version": {
+            "description": "The version to copy, an integer of at least 1; omit for the current version.",
+            "type": "number"
+          },
+          "name": {
+            "description": "The new plan's name, 1 to 80 characters; default \"<name> (copy)\".",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "rename_ride_plan",
+      "title": "Rename ride plan",
+      "description": "Renames a ride plan: saves a new version with the same definition and the new name (change \"rename\"). The reply is the plan as get_ride_plan shows it, with saved and the new version number.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "The new name, 1 to 80 characters."
+          }
+        },
+        "required": [
+          "plan_id",
+          "name"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "delete_ride_plan",
+      "title": "Delete ride plan",
+      "description": "Soft-deletes a ride plan: it disappears from list_ride_plans and every other ride plan tool, but its versions are kept, not erased.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "restore_ride_plan_version",
+      "title": "Restore ride plan version",
+      "description": "Undo for ride plans: saves a new version that copies an earlier version exactly (name and definition), by default the one before the current version; change \"restore v<n>\". History is never rewritten, so a restore can itself be undone. A plan with only one version has nothing to restore. The reply is the plan as get_ride_plan shows it, with saved and the new version number.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "version": {
+            "description": "The version to bring back, an integer of at least 1 below the current version; default the current version minus 1.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
     }
   ]
 }
