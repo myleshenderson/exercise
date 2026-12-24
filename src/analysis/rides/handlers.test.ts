@@ -273,6 +273,26 @@ describe("get_activity_streams", () => {
     expect(r.streams.heart_rate[0]).not.toBeNull();
   });
 
+  it("downsampled distance is the value at each bucket's first second, aligned with time, not the bucket mean", async () => {
+    const distance = series(3600, (t) => t * 8); // steady 8 m/s
+    const { tools, uuidOf } = setup(withStreams(E, [{ channel: "distance", startOffsetS: 0, values: distance }]));
+    const r = body(await tools.get_activity_streams({ activity_id: uuidOf(E), streams: ["time", "distance"], resolution: 60 }));
+    expect(r.interval_s).toBe(60);
+    expect(r.streams.distance[0]).toBe(distance[0]);
+    expect(r.streams.distance[1]).toBe(distance[60]);
+    expect(r.streams.distance).toEqual(series(60, (i) => distance[i * 60]));
+    expect(r.streams.distance).toEqual((r.streams.time as number[]).map((t) => t * 8));
+  });
+
+  it("a downsampled distance bucket whose leading seconds are null takes its first non-null value; an all-null bucket is null", async () => {
+    // Seconds 60-64 and the whole third minute are missing; values carry a fraction to show rounding to 1 decimal.
+    const distance = series(240, (t) => ((t >= 60 && t < 65) || (t >= 120 && t < 180) ? null : t * 8.04));
+    const { tools, uuidOf } = setup(withStreams(E, [{ channel: "distance", startOffsetS: 0, values: distance }]));
+    const r = body(await tools.get_activity_streams({ activity_id: uuidOf(E), streams: ["distance"], resolution: 4 }));
+    expect(r.interval_s).toBe(60);
+    expect(r.streams.distance).toEqual([0, Math.round(65 * 8.04 * 10) / 10, null, Math.round(180 * 8.04 * 10) / 10]);
+  });
+
   it("an outdoor ride returns altitude, speed and distance when stored; absent and unknown names are left out", async () => {
     const speed = series(100, (t) => 8 + t / 100);
     const altitude = series(100, (t) => 200 + t);

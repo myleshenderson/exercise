@@ -240,9 +240,11 @@ function minInt(tool: string, param: string, value: number | undefined, min: num
 /**
  * One stored stream on the activity's timeline, from second `from` to `to` (exclusive) in
  * buckets of `width` seconds (the last may be shorter): each bucket's mean of its non-null
- * seconds to one decimal, `null` when it has none. Seconds outside the stored values are null.
+ * seconds to one decimal, or with `first` its first non-null second's value (to one decimal,
+ * for a cumulative stream such as distance, so it aligns with the bucket's start time);
+ * `null` when it has none. Seconds outside the stored values are null.
  */
-function bucketMeans(stream: ActivityStream, from: number, to: number, width: number): (number | null)[] {
+function bucketValues(stream: ActivityStream, from: number, to: number, width: number, first = false): (number | null)[] {
   const out: (number | null)[] = [];
   for (let t0 = from; t0 < to; t0 += width) {
     const t1 = Math.min(t0 + width, to);
@@ -253,6 +255,7 @@ function bucketMeans(stream: ActivityStream, from: number, to: number, width: nu
       if (typeof v === "number" && Number.isFinite(v)) {
         sum += v;
         n++;
+        if (first) break;
       }
     }
     out.push(n === 0 ? null : r1(sum / n));
@@ -652,7 +655,7 @@ export function createRideToolHandlers(withReads: WithRideReads, opts: RideToolO
         } else {
           const x = returned.find((r) => r.name === n);
           if (!x) continue;
-          streams[n] = bucketMeans(x.stream, startS, to, intervalS);
+          streams[n] = bucketValues(x.stream, startS, to, intervalS, n === "distance");
         }
         units[n] = STREAMS[n].unit;
       }
