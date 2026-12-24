@@ -68,3 +68,18 @@ test("the empty state and the My Stats gear both link to Settings", async () => 
   await waitFor(() => expect(screen.getAllByRole("link", { name: "Settings" })).toHaveLength(2));
   expect(screen.getAllByRole("link", { name: "Settings" }).map((a) => a.getAttribute("href"))).toEqual(["/settings", "/settings"]);
 });
+
+test("/plans shows the ride plan library and /plans/:planId the full-screen timer", async () => {
+  const lib = render(<MemoryRouter initialEntries={["/plans"]}><App /></MemoryRouter>);
+  expect(screen.getByRole("heading", { level: 1, name: "Ride plans" })).toBeInTheDocument();
+  await waitFor(() => expect(lib.container.querySelector('[data-ready="ride-plans"]')).not.toBeNull());
+  lib.unmount();
+  const timer = render(<MemoryRouter initialEntries={["/plans/some-id"]}><App /></MemoryRouter>);
+  await waitFor(() => expect(timer.container.querySelector('[data-ready="ride-plan-timer"]')).not.toBeNull());
+  expect(screen.getByRole("heading", { level: 1, name: "Ride plan not found" })).toBeInTheDocument();
+});
+
+test("the Activities feed links to the ride plans", async () => {
+  render(<MemoryRouter initialEntries={["/activities"]}><App /></MemoryRouter>);
+  expect(screen.getByRole("link", { name: "Ride plans →" })).toHaveAttribute("href", "/plans");
+});

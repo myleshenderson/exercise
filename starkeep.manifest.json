@@ -326,6 +326,8 @@
             "/power",
             "/weight",
             "/settings",
+            "/plans",
+            "/plans/*",
             "/_immutable/*",
             "/starkeep-runtime-config",
             "/api/session/*"
@@ -345,6 +347,8 @@
             "/power",
             "/weight",
             "/settings",
+            "/plans",
+            "/plans/*",
             "/_immutable/*"
           ],
           "bundleAssetsDir": "assets",

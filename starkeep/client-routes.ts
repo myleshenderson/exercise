@@ -32,6 +32,9 @@ export const CLIENT_ROUTES = [
   "/power",
   "/weight",
   "/settings",
+  // Ride plan library and timer (AI-897).
+  "/plans",
+  "/plans/*",
 ] as const;
 
 /** Vite's `build.assetsDir` for every Starkeep build (`spa-build.ts`): the content-hashed files. */

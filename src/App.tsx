@@ -15,6 +15,8 @@ import Training from "./rides/screens/Training";
 import PowerCurve from "./rides/screens/PowerCurve";
 import Weight from "./rides/screens/Weight";
 import Settings from "./rides/screens/Settings";
+import RidePlans from "./rides/screens/RidePlans";
+import RidePlanTimer from "./rides/screens/RidePlanTimer";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import Login from "./auth/Login";
 import { isStarkeepBackend, routerBasename } from "./auth/backend";
@@ -45,6 +47,9 @@ function Shell() {
         <Route path="/power" element={<PowerCurve />} />
         <Route path="/weight" element={<Weight />} />
         <Route path="/settings" element={<Settings />} />
+        {/* Ride plans (AI-897): the library and the full-screen timer, which covers the nav. */}
+        <Route path="/plans" element={<RidePlans />} />
+        <Route path="/plans/:planId" element={<RidePlanTimer />} />
         {/* The cloud redirects a signed-out browser here (Gate shows Login for
             any path then); with a session, or a backend that needs none, go home. */}
         <Route path="/sign-in" element={<Navigate to="/" replace />} />
