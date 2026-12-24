@@ -99,7 +99,14 @@ export default function ActivitiesFeed({ now }: { now?: Date }) {
   const shown = useMemo(() => filterFeedRows(rows, chip), [rows, chip]);
   const groups = useMemo(() => groupByWeek(shown, data?.settings.weekStart ?? "monday"), [shown, data]);
 
-  const header = <h1 className="text-2xl font-bold">Activities</h1>;
+  const header = (
+    <>
+      <Link to="/plans" className="block rounded-xl border px-3 py-2 text-sm font-medium text-blue-700 hover:bg-gray-50" data-testid="ride-plans-link">
+        Ride plans →
+      </Link>
+      <h1 className="text-2xl font-bold">Activities</h1>
+    </>
+  );
 
   if (!data) {
     return (

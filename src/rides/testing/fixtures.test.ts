@@ -1,5 +1,6 @@
 import { dailyLoad, visibleActivities, recordsFromStored, isEstimatedTss } from "../../metrics";
-import { RIDE_FIXTURE_IDS, buildRideFixtures, createRideFixtureDb } from "./fixtures";
+import { EXAMPLE_RIDES, ridePlanDefinitionSchema, validateDefinition } from "../../ridePlans";
+import { RIDE_FIXTURE_IDS, RIDE_PLAN_FIXTURE_IDS, buildRideFixtures, buildRidePlanFixtures, createRideFixtureDb } from "./fixtures";
 
 const NOW = new Date("2026-11-11T17:00:00Z");
 
@@ -99,4 +100,24 @@ test("createRideFixtureDb serves the fixtures through the DataLayer", async () =
   expect(await db.listDailyTrainingLoad("2026-11-01", "2026-11-11")).toHaveLength(11);
   expect((await db.listBodyWeights("2026-10-01T00:00:00Z", NOW.toISOString())).length).toBeGreaterThan(30);
   expect(await db.listFtpHistory()).toHaveLength(fx.ftpHistory.length);
+});
+
+describe("buildRidePlanFixtures", () => {
+  const plans = buildRidePlanFixtures(NOW);
+
+  test("is the four example rides as valid version-1 plans with deterministic ids", () => {
+    expect(buildRidePlanFixtures(NOW)).toEqual(plans);
+    expect(plans.map((p) => p.planId)).toEqual(Object.values(RIDE_PLAN_FIXTURE_IDS));
+    expect(plans.map((p) => p.name)).toEqual(EXAMPLE_RIDES.map((r) => r.name));
+    for (const p of plans) {
+      expect(p.version).toBe(1);
+      const def = ridePlanDefinitionSchema.parse(p.definition);
+      expect(validateDefinition(def)).toEqual({ ok: true });
+    }
+  });
+
+  test("the fixture db lists them, newest (zone 4) first", async () => {
+    const heads = await createRideFixtureDb(NOW).listRidePlans();
+    expect(heads.map((p) => p.planId)).toEqual(Object.values(RIDE_PLAN_FIXTURE_IDS));
+  });
 });

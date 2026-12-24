@@ -5,6 +5,7 @@
  */
 import { createMockDataLayer } from "../../data/mock";
 import type { DataLayer } from "../../data/DataLayer";
+import { EXAMPLE_RIDES, assignIds, type IdGenerator } from "../../ridePlans";
 import {
   bestEffortDistances,
   biggestClimbM,
@@ -26,6 +27,7 @@ import type {
   DailyTrainingLoad,
   ExternalActivity,
   FtpHistoryEntry,
+  RidePlanVersion,
   SyncState,
 } from "../../types";
 
@@ -516,5 +518,41 @@ export function buildRideFixtures(now: Date = new Date()): RideFixtures {
 
 /** A mock DataLayer (with the usual strength seed) preloaded with `buildRideFixtures(now)`. */
 export function createRideFixtureDb(now: Date = new Date()): DataLayer {
-  return createMockDataLayer({ rides: buildRideFixtures(now) });
+  return createMockDataLayer({ rides: buildRideFixtures(now), ridePlans: buildRidePlanFixtures(now) });
+}
+
+/** Ride plan ids of the seeded example rides (AI-897), in `EXAMPLE_RIDES` order. */
+export const RIDE_PLAN_FIXTURE_IDS = {
+  zone4: "plan-zone-4-intervals",
+  recovery: "plan-recovery-spin",
+  overUnders: "plan-over-unders",
+  longEndurance: "plan-long-endurance",
+} as const;
+
+const PLAN_IDS: readonly string[] = [
+  RIDE_PLAN_FIXTURE_IDS.zone4,
+  RIDE_PLAN_FIXTURE_IDS.recovery,
+  RIDE_PLAN_FIXTURE_IDS.overUnders,
+  RIDE_PLAN_FIXTURE_IDS.longEndurance,
+];
+
+/**
+ * Version 1 of each example ride from `src/ridePlans/examples.ts`, with deterministic plan and item
+ * ids. Created a minute apart, the first newest, so `listRidePlans` returns them in that order.
+ */
+export function buildRidePlanFixtures(now: Date = new Date()): RidePlanVersion[] {
+  return EXAMPLE_RIDES.map((ride, i) => {
+    let n = 0;
+    const gen: IdGenerator = (kind) => `${kind === "section" ? "s" : "r"}_${i}${(n++).toString(36).padStart(5, "0")}`;
+    const createdAt = new Date(now.getTime() - (i + 1) * 60_000).toISOString();
+    return {
+      planId: PLAN_IDS[i],
+      version: 1,
+      name: ride.name,
+      definition: assignIds(ride.definition, gen),
+      change: "create",
+      createdAt,
+      planCreatedAt: createdAt,
+    };
+  });
 }

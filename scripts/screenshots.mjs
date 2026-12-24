@@ -36,7 +36,9 @@ stable without any clicking.
   --only a,b        With --rides: only these shots. Names (routes): home-strip (/),
                     activities, activity-outdoor (/activities/ride-outdoor-1),
                     activity-indoor (/activities/ride-indoor-1), stats-cycling (/stats),
-                    stats-strength (/stats?tab=strength), training, power, weight, settings.
+                    stats-strength (/stats?tab=strength), training, power, weight, settings,
+                    ride-plans (/plans), ride-timer-zone4, ride-timer-recovery and
+                    ride-timer-long (/plans/<seeded plan id>, the timer idle).
   --help            Show this message.
 
 One-time setup: npx playwright install chromium`;
@@ -108,6 +110,12 @@ export const RIDE_SHOTS = [
   { name: "power", route: "/power" },
   { name: "weight", route: "/weight" },
   { name: "settings", route: "/settings" },
+  // Ride plans (AI-897): the library, and the timer idle on three of the seeded example rides.
+  // Each timer shot waits for data-ready="ride-plan-timer" (`ready`), not its own name.
+  { name: "ride-plans", route: "/plans" },
+  { name: "ride-timer-zone4", route: "/plans/plan-zone-4-intervals", ready: "ride-plan-timer" },
+  { name: "ride-timer-recovery", route: "/plans/plan-recovery-spin", ready: "ride-plan-timer" },
+  { name: "ride-timer-long", route: "/plans/plan-long-endurance", ready: "ride-plan-timer" },
 ];
 const RIDE_SHOT_NAMES = RIDE_SHOTS.map((s) => s.name).join(", ");
 
@@ -229,7 +237,7 @@ async function main() {
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
     for (const shot of shots) {
-      const selector = opts.rides ? `[data-ready="${shot.name}"]` : shot.selector;
+      const selector = opts.rides ? `[data-ready="${shot.ready ?? shot.name}"]` : shot.selector;
       await page.goto(`${baseUrl}${shot.route}`);
       try {
         await page.waitForSelector(selector, { state: "visible", timeout: RENDER_TIMEOUT_MS });
