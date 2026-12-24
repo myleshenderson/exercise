@@ -25,6 +25,49 @@ describe("loadItems", () => {
   });
 });
 
+describe("strength TSS and ride sessions (AI-898)", () => {
+  it("loadItems gives no strength TSS to a ride-only session, and keeps it for a ride session with sets", () => {
+    const items = loadItems(
+      [],
+      [
+        { id: "s1", performedOn: "2026-06-02" },
+        { id: "ride", performedOn: "2026-06-02", ridePlanId: "plan-1" },
+        { id: "ride-no-sets", performedOn: "2026-06-02", ridePlanId: "plan-1", hasSets: false },
+        { id: "mixed", performedOn: "2026-06-02", ridePlanId: "plan-1", hasSets: true },
+        { id: "s2", performedOn: "2026-06-03", ridePlanId: null },
+      ],
+      { strengthSessionTss: 50 },
+      "UTC",
+    );
+    expect(items.map((i) => i.id)).toEqual(["s1", "mixed", "s2"]);
+  });
+
+  it("recomputeDailyLoad counts a mixed session (ride plus sets) as strength, and not a ride-only one", async () => {
+    const store = createMemorySyncStore("owner", {
+      strengthSessions: [
+        { id: "mixed", performedOn: "2026-06-01", ridePlanId: "plan-1", hasSets: true },
+        { id: "ride", performedOn: "2026-06-02", ridePlanId: "plan-1", hasSets: false },
+      ],
+    });
+    expect(await store.listStrengthSessions()).toEqual([{ id: "mixed", performedOn: "2026-06-01" }]);
+    await recomputeDailyLoad(store, "2026-06-01", "2026-06-02", { defaultTimeZone: "UTC" });
+    expect((await store.getDailyLoad("2026-06-01"))?.tssBySource.strength).toBe(50);
+    expect((await store.getDailyLoad("2026-06-02"))?.tssBySource.strength ?? 0).toBe(0);
+  });
+
+  it("recomputeDailyLoad counts a strength session and not a ride session on the same day", async () => {
+    const store = createMemorySyncStore("owner", {
+      strengthSessions: [
+        { id: "s1", performedOn: "2026-06-01" },
+        { id: "ride", performedOn: "2026-06-01", ridePlanId: "plan-1" },
+      ],
+    });
+    expect(await store.listStrengthSessions()).toEqual([{ id: "s1", performedOn: "2026-06-01" }]);
+    await recomputeDailyLoad(store, "2026-06-01", "2026-06-01", { defaultTimeZone: "UTC" });
+    expect((await store.getDailyLoad("2026-06-01"))?.tssBySource.strength).toBe(50);
+  });
+});
+
 describe("recomputeDailyLoad", () => {
   it("(f) one strength session: strength 50, ctl 50 × (1 − e^(−1/42))", async () => {
     const store = createMemorySyncStore("owner", { strengthSessions: [{ id: "s1", performedOn: "2026-06-01" }] });

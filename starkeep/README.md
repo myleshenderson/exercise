@@ -500,6 +500,7 @@ text, blob, timestamp, boolean`):
 | | `position` | int not null default 0 | integer nn |
 | | `program_id` | uuid → programs, on delete set null | text |
 | | `program_position` | int | integer |
+| | `ride_plan_id` (AI-898) | uuid → ride_plans | text |
 | | `created_at` | timestamptz not null default now() | timestamp nn |
 | | `archived_at` (Supabase `deleted_at`) | timestamptz | timestamp, nullable, app-managed |
 | `workout_day_exercises` | `id` | uuid PK | text PK nn |
@@ -516,6 +517,9 @@ text, blob, timestamp, boolean`):
 | | `workout_day_id` | uuid → workout_days, on delete set null | text |
 | | `performed_on` | date not null | text nn (`YYYY-MM-DD`) |
 | | `created_at` | timestamptz not null default now() | timestamp nn |
+| | `ride_plan_id` (AI-898) | uuid → ride_plans; null exactly when `ride_plan_version` is | text |
+| | `ride_plan_version` (AI-898) | integer | integer |
+| | `completed_at` (AI-898) | timestamptz | timestamp |
 | `session_sets` | `id` | uuid PK | text PK nn |
 | | `session_id` | uuid not null → sessions, cascade | text nn |
 | | `exercise_id` | uuid not null → exercises, cascade | text nn |

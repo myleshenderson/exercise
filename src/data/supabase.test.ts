@@ -205,7 +205,7 @@ describe("createDay", () => {
     const day = await createDay(client, "Push Day");
     expect(day).toEqual({
       id: expect.any(String), name: "Push Day", position: 0, exerciseIds: [],
-      programId: null, programPosition: null, programName: null, isAvailable: true,
+      programId: null, programPosition: null, programName: null, isAvailable: true, ridePlanId: null,
     });
     expect(tables.workout_days).toHaveLength(1);
   });
@@ -731,11 +731,11 @@ describe("Supabase DataLayer contract", () => {
         { data: [] },
       );
       expect(await db.getWorkoutDays()).toEqual([
-        { id: "day-a", name: "Solo", position: 0, exerciseIds: ["ex-1", "ex-2"], programId: null, programPosition: null, programName: null, isAvailable: true },
-        { id: "day-b", name: "Wk1", position: 1, exerciseIds: [], programId: "prog-1", programPosition: 0, programName: "Prep", isAvailable: false },
-        { id: "day-c", name: "Wk2", position: 2, exerciseIds: ["ex-3"], programId: "prog-1", programPosition: 1, programName: "Prep", isAvailable: true },
+        { id: "day-a", name: "Solo", position: 0, exerciseIds: ["ex-1", "ex-2"], programId: null, programPosition: null, programName: null, isAvailable: true, ridePlanId: null },
+        { id: "day-b", name: "Wk1", position: 1, exerciseIds: [], programId: "prog-1", programPosition: 0, programName: "Prep", isAvailable: false, ridePlanId: null },
+        { id: "day-c", name: "Wk2", position: 2, exerciseIds: ["ex-3"], programId: "prog-1", programPosition: 1, programName: "Prep", isAvailable: true, ridePlanId: null },
         // A day whose program is soft-deleted (absent from the live programs read) reads as unprogrammed.
-        { id: "day-d", name: "Orphan", position: 3, exerciseIds: [], programId: null, programPosition: null, programName: null, isAvailable: true },
+        { id: "day-d", name: "Orphan", position: 3, exerciseIds: [], programId: null, programPosition: null, programName: null, isAvailable: true, ridePlanId: null },
       ]);
       expect(stub.queries.map((q) => [q.table, ...stub.filters(q)])).toEqual([
         ["workout_days", ["is", "deleted_at", null]],
@@ -748,7 +748,7 @@ describe("Supabase DataLayer contract", () => {
         ["workout_day_exercises", ["eq", "workout_day_id", "day-d"]],
       ]);
       expect(stub.queries[2].steps).toEqual([
-        { method: "select", args: ["id, workout_day_id, session_sets!inner(id)"] },
+        { method: "select", args: ["id, workout_day_id, completed_at, session_sets(id)"] },
         { method: "not", args: ["workout_day_id", "is", null] },
         { method: "limit", args: [1, { referencedTable: "session_sets" }] },
         { method: "order", args: ["id"] },
@@ -835,7 +835,7 @@ describe("Supabase DataLayer contract", () => {
       stub.reply({ data: { id: "day-9", name: "Legs", position: 4 } });
       expect(await db.createDay("Legs")).toEqual({
         id: "day-9", name: "Legs", position: 4, exerciseIds: [],
-        programId: null, programPosition: null, programName: null, isAvailable: true,
+        programId: null, programPosition: null, programName: null, isAvailable: true, ridePlanId: null,
       });
       expect(stub.queries[0]).toEqual({
         table: "workout_days",
@@ -1202,6 +1202,7 @@ describe("Supabase DataLayer contract", () => {
   });
 
   describe("sessions", () => {
+    const NO_RIDE = { ridePlanId: null, ridePlanVersion: null, completedAt: null };
     const sessionRow = (id: string, day: string | null, date: string) => ({ id, workout_day_id: day, performed_on: date });
     const setRow = (exerciseId: string, n: number, weight: number | string, reps: number) => ({
       exercise_id: exerciseId,
@@ -1214,7 +1215,7 @@ describe("Supabase DataLayer contract", () => {
       const { db, stub } = setup();
       stub.reply({ data: sessionRow("s-1", "day-1", "2026-11-08") });
       expect(await db.startSession("day-1", "2026-11-08")).toEqual({
-        id: "s-1", workoutDayId: "day-1", performedOn: "2026-11-08", exercises: [],
+        id: "s-1", workoutDayId: "day-1", performedOn: "2026-11-08", ...NO_RIDE, exercises: [],
       });
       expect(stub.queries[0]).toEqual({
         table: "sessions",
@@ -1243,7 +1244,7 @@ describe("Supabase DataLayer contract", () => {
       expect(await db.getSession("s-1")).toEqual({
         id: "s-1",
         workoutDayId: "day-1",
-        performedOn: "2026-11-08",
+        performedOn: "2026-11-08", ...NO_RIDE,
         exercises: [
           { exerciseId: "ex-1", sets: [{ setNumber: 1, weight: 100.5, reps: 5 }, { setNumber: 2, weight: 100, reps: 4 }] },
           { exerciseId: "ex-2", sets: [{ setNumber: 1, weight: 50, reps: 10 }] },
@@ -1264,7 +1265,7 @@ describe("Supabase DataLayer contract", () => {
     test("getSession of a session with no sets has no exercises", async () => {
       const { db, stub } = setup();
       stub.reply({ data: sessionRow("s-1", null, "2026-11-08") });
-      expect(await db.getSession("s-1")).toEqual({ id: "s-1", workoutDayId: null, performedOn: "2026-11-08", exercises: [] });
+      expect(await db.getSession("s-1")).toEqual({ id: "s-1", workoutDayId: null, performedOn: "2026-11-08", ...NO_RIDE, exercises: [] });
     });
 
     test("getLastSetsForExercise reads the exercise's earlier sets in one query and returns the newest session's", async () => {
@@ -1309,7 +1310,7 @@ describe("Supabase DataLayer contract", () => {
         { data: [setRow("ex-1", 1, 60, 10)] },
       );
       expect(await db.getLastSessionForDay("day-1")).toEqual({
-        id: "s-1", workoutDayId: "day-1", performedOn: "2026-11-01",
+        id: "s-1", workoutDayId: "day-1", performedOn: "2026-11-01", ...NO_RIDE,
         exercises: [{ exerciseId: "ex-1", sets: [{ setNumber: 1, weight: 60, reps: 10 }] }],
       });
       expect(stub.queries[0].steps).toEqual([
@@ -1329,7 +1330,7 @@ describe("Supabase DataLayer contract", () => {
       const { db, stub } = setup();
       stub.reply({ data: { id: "s-1" } }, { data: sessionRow("s-1", "day-1", "2026-11-08") }, { data: [] });
       expect(await db.getSessionForDayAndDate("day-1", "2026-11-08")).toEqual({
-        id: "s-1", workoutDayId: "day-1", performedOn: "2026-11-08", exercises: [],
+        id: "s-1", workoutDayId: "day-1", performedOn: "2026-11-08", ...NO_RIDE, exercises: [],
       });
       expect(stub.queries[0].steps).toEqual([
         { method: "select", args: ["id"] },
@@ -1395,11 +1396,11 @@ describe("Supabase DataLayer contract", () => {
       const s2 = { ...sessionRow("s-2", "day-1", "2026-11-05"), session_sets: [setRow("ex-1", 1, 55, 10)], probe: [{ id: "ss-3" }] };
       stub.reply({ data: [s2, s1] }, { data: [] });
       expect(await db.getExerciseHistory("ex-1")).toEqual([
-        { id: "s-2", workoutDayId: "day-1", performedOn: "2026-11-05", exercises: [{ exerciseId: "ex-1", sets: [{ setNumber: 1, weight: 55, reps: 10 }] }] },
+        { id: "s-2", workoutDayId: "day-1", performedOn: "2026-11-05", ...NO_RIDE, exercises: [{ exerciseId: "ex-1", sets: [{ setNumber: 1, weight: 55, reps: 10 }] }] },
         {
           id: "s-1",
           workoutDayId: "day-1",
-          performedOn: "2026-11-01",
+          performedOn: "2026-11-01", ...NO_RIDE,
           exercises: [
             { exerciseId: "ex-2", sets: [{ setNumber: 1, weight: 20, reps: 12 }] },
             { exerciseId: "ex-1", sets: [{ setNumber: 1, weight: 50, reps: 10 }, { setNumber: 2, weight: 52.5, reps: 8 }] },
@@ -1411,7 +1412,7 @@ describe("Supabase DataLayer contract", () => {
       expect(stub.queries[0].steps).toEqual([
         {
           method: "select",
-          args: ["id, workout_day_id, performed_on, created_at, session_sets(exercise_id, set_number, weight, reps), probe:session_sets!inner(id)"],
+          args: ["id, workout_day_id, performed_on, created_at, ride_plan_id, ride_plan_version, completed_at, session_sets(exercise_id, set_number, weight, reps), probe:session_sets!inner(id)"],
         },
         { method: "eq", args: ["probe.exercise_id", "ex-1"] },
         { method: "order", args: ["performed_on", { ascending: false }] },
@@ -1438,18 +1439,18 @@ describe("Supabase DataLayer contract", () => {
         { data: [] },
       );
       expect(await db.listSessions()).toEqual([
-        { id: "s-2", workoutDayId: null, performedOn: "2026-11-05", exercises: [] },
+        { id: "s-2", workoutDayId: null, performedOn: "2026-11-05", ...NO_RIDE, exercises: [] },
         {
           id: "s-1",
           workoutDayId: "day-1",
-          performedOn: "2026-11-01",
+          performedOn: "2026-11-01", ...NO_RIDE,
           exercises: [{ exerciseId: "ex-1", sets: [{ setNumber: 1, weight: 100.5, reps: 5 }, { setNumber: 2, weight: 100, reps: 4 }] }],
         },
       ]);
       expect(stub.queries).toHaveLength(2);
       expect(stub.queries[0].table).toBe("sessions");
       expect(stub.queries[0].steps).toEqual([
-        { method: "select", args: ["id, workout_day_id, performed_on, created_at, session_sets(exercise_id, set_number, weight, reps)"] },
+        { method: "select", args: ["id, workout_day_id, performed_on, created_at, ride_plan_id, ride_plan_version, completed_at, session_sets(exercise_id, set_number, weight, reps)"] },
         { method: "order", args: ["performed_on", { ascending: false }] },
         { method: "order", args: ["created_at", { ascending: false }] },
         { method: "order", args: ["id"] },
@@ -2359,6 +2360,9 @@ const oracle = (supabase: SupabaseClient) => {
       workoutDayId: s.workout_day_id,
       performedOn: s.performed_on,
       exercises: Object.entries(byExercise).map(([exerciseId, exSets]) => ({ exerciseId, sets: exSets })),
+      ridePlanId: s.ride_plan_id ?? null,
+      ridePlanVersion: s.ride_plan_version ?? null,
+      completedAt: s.completed_at ?? null,
     };
   }
   return {
@@ -2744,7 +2748,7 @@ describe("bounded strength reads (AI-667)", () => {
       await db.getExerciseHistory("ex-1");
       expect(urls[0].pathname).toBe("/rest/v1/sessions");
       expect(params(0)).toEqual({
-        select: "id,workout_day_id,performed_on,created_at,session_sets(exercise_id,set_number,weight,reps),probe:session_sets!inner(id)",
+        select: "id,workout_day_id,performed_on,created_at,ride_plan_id,ride_plan_version,completed_at,session_sets(exercise_id,set_number,weight,reps),probe:session_sets!inner(id)",
         "probe.exercise_id": "eq.ex-1",
         order: "performed_on.desc,created_at.desc,id.asc",
         offset: "0",
@@ -2757,7 +2761,7 @@ describe("bounded strength reads (AI-667)", () => {
       await db.getWorkoutDays();
       const i = urls.findIndex((u) => u.pathname === "/rest/v1/sessions");
       expect(params(i)).toEqual({
-        select: "id,workout_day_id,session_sets!inner(id)",
+        select: "id,workout_day_id,completed_at,session_sets(id)",
         workout_day_id: "not.is.null",
         "session_sets.limit": "1",
         order: "id.asc",
@@ -2771,7 +2775,7 @@ describe("bounded strength reads (AI-667)", () => {
       await db.listSessions();
       expect(urls[0].pathname).toBe("/rest/v1/sessions");
       expect(params(0)).toEqual({
-        select: "id,workout_day_id,performed_on,created_at,session_sets(exercise_id,set_number,weight,reps)",
+        select: "id,workout_day_id,performed_on,created_at,ride_plan_id,ride_plan_version,completed_at,session_sets(exercise_id,set_number,weight,reps)",
         order: "performed_on.desc,created_at.desc,id.asc",
         offset: "0",
         limit: "1000",

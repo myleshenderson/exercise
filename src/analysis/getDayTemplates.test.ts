@@ -56,6 +56,20 @@ describe("getDayTemplates (20260906180100_day_sequencing.sql)", () => {
       { workout_day_id: "dG", workout_day_name: "Empty", workout_day_position: 6, ...untracked, ...noExercise },
       // null program_position = next_position is null -> coalesce(..., false)
       { workout_day_id: "dH", workout_day_name: "P1 unpositioned", workout_day_position: 7, program_id: "p1", program_name: "Block", program_position: null, is_available: false, ...noExercise },
+      // 20261224165031_ride_days.sql: every row also carries the day's ride_plan_id, null here.
+    ].map((r) => ({ ...r, ride_plan_id: null })));
+  });
+
+  it("returns each day's ride_plan_id on every row, with or without exercises (20261224165031_ride_days.sql)", () => {
+    const rows = getDayTemplates({
+      ...tables,
+      workoutDays: [{ ...day("dA", "Upper", 0), ride_plan_id: "plan-1" }, { ...day("dG", "Empty", 6), ride_plan_id: "plan-2" }, day("dB", "Strength", 7)],
+    });
+    expect(rows.map((r) => [r.workout_day_id, r.exercise_id, r.ride_plan_id])).toEqual([
+      ["dA", "e2", "plan-1"],
+      ["dA", "e1", "plan-1"],
+      ["dG", null, "plan-2"],
+      ["dB", "e1", null],
     ]);
   });
 
@@ -67,6 +81,22 @@ describe("getDayTemplates (20260906180100_day_sequencing.sql)", () => {
       sessionSets: [set("s1", "e1", 1, 100, 5)],
     });
     expect(rows.map((r) => [r.workout_day_id, r.is_available])).toEqual([["dB", false]]);
+  });
+
+  // 20261224165031_ride_days.sql (AI-898): a session also completes its day with completed_at set.
+  it.each([
+    ["neither sets nor completed_at", [session("s1", "2026-08-01", "dB")], [], "dB"],
+    ["sets only", [session("s1", "2026-08-01", "dB")], [set("s1", "e1", 1, 100, 5)], "dC"],
+    ["completed_at only", [{ ...session("s1", "2026-08-01", "dB"), completed_at: "2026-08-01T10:00:00+00:00" }], [], "dC"],
+    ["completed_at null", [{ ...session("s1", "2026-08-01", "dB"), completed_at: null }], [], "dB"],
+  ])("completion rule, %s", (_label, daySessions, daySets, next) => {
+    const rows = getDayTemplates({
+      ...tables,
+      workoutDays: [day("dB", "P1 Day1", 1, { program_id: "p1", program_position: 1 }), day("dC", "P1 Day2", 2, { program_id: "p1", program_position: 2 })],
+      sessions: daySessions,
+      sessionSets: daySets,
+    });
+    expect(rows.filter((r) => r.is_available).map((r) => r.workout_day_id)).toEqual([next]);
   });
 
   it("keeps input order for days and exercises tied on position (unordered in SQL)", () => {

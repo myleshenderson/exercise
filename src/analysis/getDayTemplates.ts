@@ -11,14 +11,18 @@ import { ascNullsLast, compareNumbers, groupByUuid, uuidKey } from "./sqlSemanti
 
 export interface GetDayTemplatesTables {
   /** Include soft-deleted days and programs; they are filtered here as the SQL does. */
-  workoutDays: readonly Pick<WorkoutDayRow, "id" | "name" | "position" | "deleted_at" | "program_id" | "program_position">[];
+  /** `ride_plan_id` (AI-898): the ride the day runs; omitted counts as null. */
+  workoutDays: readonly (Pick<WorkoutDayRow, "id" | "name" | "position" | "deleted_at" | "program_id" | "program_position"> & {
+    ride_plan_id?: string | null;
+  })[];
   programs: readonly Pick<ProgramRow, "id" | "name" | "deleted_at">[];
   workoutDayExercises: readonly Pick<WorkoutDayExerciseRow, "workout_day_id" | "exercise_id" | "position" | "target_sets">[];
   exercises: readonly Pick<
     ExerciseRow,
     "id" | "name" | "cue" | "default_sets" | "default_rep_low" | "default_rep_high"
   >[];
-  sessions: readonly Pick<SessionRow, "id" | "workout_day_id">[];
+  /** `completed_at` (AI-898) marks a finished ride; omitted or null, only sets complete the day. */
+  sessions: readonly (Pick<SessionRow, "id" | "workout_day_id"> & { completed_at?: string | null })[];
   sessionSets: readonly Pick<SessionSetRow, "session_id">[];
 }
 
@@ -39,6 +43,8 @@ export interface GetDayTemplatesResult {
   default_sets: number | null;
   default_rep_low: number | null;
   default_rep_high: number | null;
+  /** The day's ride plan (AI-898), null for a strength day. Last, as the RPC returns it. */
+  ride_plan_id: string | null;
 }
 
 /**
@@ -46,15 +52,18 @@ export interface GetDayTemplatesResult {
  * exercise), or one exercise-less row for a day with none. Mirrors
  * `public.get_day_templates` as last redefined in
  * `supabase/migrations/20260906180100_day_sequencing.sql` (earlier versions:
- * `0008_full_dump_rpc.sql`, `20260906170000_workout_days_soft_delete.sql`).
+ * `0008_full_dump_rpc.sql`, `20260906170000_workout_days_soft_delete.sql`),
+ * with the completion rule and `ride_plan_id` column of
+ * `20261224165031_ride_days.sql`.
  *
  * Postgres semantics reproduced:
  * - Soft-deleted days (`deleted_at` not null) are excluded. A soft-deleted
  *   program is treated as absent (`program_id`, `program_name`,
  *   `program_position` null, `is_available` true). Soft-deleted exercises
  *   are not filtered.
- * - A day is "done" when any session referencing it has at least one set
- *   (soft-deleted days included). A program's next position is the minimum
+ * - A day is "done" when any session referencing it has at least one set,
+ *   or has `completed_at` set (a finished ride, AI-898); soft-deleted days
+ *   included. A program's next position is the minimum
  *   non-null `program_position` among its non-deleted, not-done days.
  *   `is_available` is `coalesce(p.id is null or program_position =
  *   next_position, false)`, so a null position or a fully completed program
@@ -75,7 +84,8 @@ export function getDayTemplates(tables: GetDayTemplatesTables): GetDayTemplatesR
   const sessionsWithSets = new Set(tables.sessionSets.map((ss) => uuidKey(ss.session_id)));
   const doneDays = new Set<string>();
   for (const s of tables.sessions) {
-    if (s.workout_day_id != null && sessionsWithSets.has(uuidKey(s.id))) doneDays.add(uuidKey(s.workout_day_id));
+    if (s.workout_day_id == null) continue;
+    if (s.completed_at != null || sessionsWithSets.has(uuidKey(s.id))) doneDays.add(uuidKey(s.workout_day_id));
   }
 
   const nextPosition = new Map<string, number | null>();
@@ -124,6 +134,7 @@ export function getDayTemplates(tables: GetDayTemplatesTables): GetDayTemplatesR
         default_sets: null,
         default_rep_low: null,
         default_rep_high: null,
+        ride_plan_id: wd.ride_plan_id ?? null,
       });
       continue;
     }
@@ -140,6 +151,7 @@ export function getDayTemplates(tables: GetDayTemplatesTables): GetDayTemplatesR
         default_sets: e?.default_sets ?? null,
         default_rep_low: e?.default_rep_low ?? null,
         default_rep_high: e?.default_rep_high ?? null,
+        ride_plan_id: wd.ride_plan_id ?? null,
       });
     }
   }

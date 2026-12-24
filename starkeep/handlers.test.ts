@@ -240,18 +240,21 @@ const RPC_RESULTS: Record<string, unknown> = {
       program_id: P1, program_name: "Upper/Lower", program_position: 0, is_available: false,
       exercise_id: E1, exercise_name: "bench press", exercise_cue: "Retract shoulder blades", exercise_position: 0,
       target_sets: PG_SCHEME, uses_default_scheme: false, default_sets: 3, default_rep_low: 5, default_rep_high: 8,
+      ride_plan_id: null,
     },
     {
       workout_day_id: D1, workout_day_name: "Push", workout_day_position: 0,
       program_id: P1, program_name: "Upper/Lower", program_position: 0, is_available: false,
       exercise_id: E2, exercise_name: "Arnold Press", exercise_cue: "", exercise_position: 1,
       target_sets: null, uses_default_scheme: true, default_sets: 3, default_rep_low: 10, default_rep_high: 12,
+      ride_plan_id: null,
     },
     {
       workout_day_id: D2, workout_day_name: "Pull", workout_day_position: 1,
       program_id: P1, program_name: "Upper/Lower", program_position: 1, is_available: true,
       exercise_id: E3, exercise_name: "Squat", exercise_cue: "Brace", exercise_position: 0,
       target_sets: null, uses_default_scheme: true, default_sets: 5, default_rep_low: 3, default_rep_high: 5,
+      ride_plan_id: null,
     },
   ],
   // start_date 2026-08-24, end_date 2026-08-26: S2's day D3 is deleted and still named.
@@ -693,6 +696,32 @@ describe("read tools: same text as api/mcp.ts's RPCs", () => {
     const r = await parity("get_day_templates");
     expect(text(r)).toBe(json(RPC_RESULTS.get_day_templates));
     expect(text(r)).not.toContain("Old Legs");
+  });
+
+  // AI-898: a session with completed_at and no sets (a finished ride) completes
+  // its day, and each row carries the day's ride_plan_id. Starkeep only: the
+  // fake RPC answers with hand-written rows, so this is not a parity test.
+  it("get_day_templates counts a finished ride as done and returns the day's ride_plan_id", async () => {
+    const t = local();
+    const ridePlan = "a1000000-0000-4000-8000-000000000001";
+    t.workout_days.find((d) => d.id === D2)!.ride_plan_id = ridePlan;
+    const before = JSON.parse(text(await callStarkeep("get_day_templates"))) as Record<string, unknown>[];
+    expect(before.map((r) => [r.workout_day_id, r.is_available, r.ride_plan_id])).toEqual([
+      [D1, false, null],
+      [D1, false, null],
+      [D2, true, ridePlan],
+    ]);
+    t.sessions.push({
+      id: "50000000-0000-4000-8000-000000000006", workout_day_id: D2, performed_on: "2026-09-03",
+      created_at: TS("09-03"), ride_plan_id: ridePlan, ride_plan_version: 1, completed_at: TS("09-03"),
+    });
+    const after = JSON.parse(text(await callStarkeep("get_day_templates"))) as Record<string, unknown>[];
+    // D1 and D2 both done: the program has no next day, so neither is available.
+    expect(after.map((r) => [r.workout_day_id, r.is_available])).toEqual([
+      [D1, false],
+      [D1, false],
+      [D2, false],
+    ]);
   });
 
   it("get_workout_history keeps the deleted day's sessions and name", async () => {

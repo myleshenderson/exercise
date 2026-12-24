@@ -48,6 +48,22 @@ function activityRow(i: number) {
 }
 
 describe("createSupabaseSyncStore (h)", () => {
+  it("listStrengthSessions keeps strength and mixed sessions and drops a ride-only one (AI-898)", async () => {
+    const { client } = recordingClient((q) =>
+      q.table === "sessions" && has(q, "range", 0, PAGE_SIZE - 1)
+        ? ok([
+            { id: "strength", performed_on: "2026-06-01", ride_plan_id: null, session_sets: [] },
+            { id: "mixed", performed_on: "2026-06-01", ride_plan_id: "plan-1", session_sets: [{ id: "ss-1" }] },
+            { id: "ride", performed_on: "2026-06-02", ride_plan_id: "plan-1", session_sets: [] },
+          ])
+        : ok([]),
+    );
+    expect(await createSupabaseSyncStore(client, "owner-1").listStrengthSessions()).toEqual([
+      { id: "strength", performedOn: "2026-06-01" },
+      { id: "mixed", performedOn: "2026-06-01" },
+    ]);
+  });
+
   it("filters every read on the owner and pages list reads by 1000", async () => {
     const { client, queries } = recordingClient((q) => {
       const range = q.calls.find(([m]) => m === "range");
@@ -81,6 +97,9 @@ describe("createSupabaseSyncStore (h)", () => {
     await store.getSyncState("peloton");
     await store.getCredential("peloton");
     for (const q of queries) expect(has(q, "eq", "user_id", "owner-1"), `${q.table} filters user_id`).toBe(true);
+    // Ride sessions (AI-898): the ride and whether any set exists are read, and filtered after paging.
+    expect(has(queries[2], "select", "id, performed_on, ride_plan_id, session_sets(id)")).toBe(true);
+    expect(has(queries[2], "limit", 1, { referencedTable: "session_sets" })).toBe(true);
     expect(queries.map((q) => q.table)).toEqual([
       "external_activities",
       "ftp_history",

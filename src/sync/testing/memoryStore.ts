@@ -10,6 +10,7 @@ import type {
   FtpHistoryEntry,
   SyncState,
 } from "../../types.js";
+import { earnsStrengthTss, type StrengthTssSession } from "../load.js";
 import type { SyncStore } from "../store.js";
 import type { StoredCredential } from "../types.js";
 
@@ -18,7 +19,8 @@ export interface MemorySyncSeed {
   ftpHistory?: FtpHistoryEntry[];
   activities?: ExternalActivity[];
   streams?: ActivityStream[];
-  strengthSessions?: { id: string; performedOn: string }[];
+  /** `ridePlanId` set marks a ride session, which listStrengthSessions leaves out unless `hasSets` (AI-898). */
+  strengthSessions?: StrengthTssSession[];
   dailyLoad?: DailyTrainingLoad[];
   syncState?: SyncState[];
   credential?: StoredCredential | null;
@@ -33,7 +35,7 @@ export interface MemorySyncStore extends SyncStore {
     payloads: Map<string, unknown>;
     streams: Map<string, ActivityStream[]>;
     bodyWeights: BodyWeightInput[];
-    strengthSessions: { id: string; performedOn: string }[];
+    strengthSessions: StrengthTssSession[];
     dailyLoad: Map<string, DailyTrainingLoad>;
     syncState: Map<string, SyncState>;
     credential: StoredCredential | null;
@@ -199,7 +201,7 @@ export function createMemorySyncStore(ownerUserId: string, seed: MemorySyncSeed 
       }
     },
     async listStrengthSessions() {
-      return state.strengthSessions.map((s) => ({ ...s }));
+      return state.strengthSessions.filter(earnsStrengthTss).map((s) => ({ id: s.id, performedOn: s.performedOn }));
     },
     async getDailyLoad(date) {
       const d = state.dailyLoad.get(date);

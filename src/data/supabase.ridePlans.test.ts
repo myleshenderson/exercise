@@ -245,14 +245,31 @@ describe("deleteRidePlan", () => {
   test("stamps deleted_at on the plan only while it is live; never touches a version", async () => {
     const stub = createSupabaseStub();
     await deleteRidePlan(stub.client, P1);
-    expect(stub.queries).toHaveLength(1);
-    expect(stub.queries[0]).toMatchObject({ table: "ride_plans", op: "update", payload: { deleted_at: NOW } });
+    expect(stub.queries).toHaveLength(2);
+    // AI-898: first, is a live day still running the plan?
+    expect(stub.queries[0]).toMatchObject({ table: "workout_days", op: "select" });
     expect(stub.filters(stub.queries[0])).toEqual([
+      ["eq", "ride_plan_id", P1],
+      ["is", "deleted_at", null],
+    ]);
+    expect(stub.queries[1]).toMatchObject({ table: "ride_plans", op: "update", payload: { deleted_at: NOW } });
+    expect(stub.filters(stub.queries[1])).toEqual([
       ["eq", "id", P1],
       ["is", "deleted_at", null],
     ]);
+    stub.reply({ data: null }, { error: FAIL });
+    await expect(deleteRidePlan(stub.client, P1)).rejects.toBe(FAIL);
     stub.reply({ error: FAIL });
     await expect(deleteRidePlan(stub.client, P1)).rejects.toBe(FAIL);
+  });
+
+  test("refuses while a live day runs the plan (AI-898), and writes nothing", async () => {
+    const stub = createSupabaseStub();
+    stub.reply({ data: { name: "Ride" } });
+    await expect(deleteRidePlan(stub.client, P1)).rejects.toThrow(
+      `Ride plan ${P1} is used by day "Ride"; clear it with set_day_ride_plan first`,
+    );
+    expect(stub.queries.filter((q) => q.op === "update")).toEqual([]);
   });
 });
 
@@ -271,6 +288,7 @@ describe("Supabase DataLayer ride plan methods", () => {
       "select ride_plan_heads",
       "select ride_plan_versions",
       "select ride_plan_versions",
+      "select workout_days",
       "update ride_plans",
     ]);
     stub.reply({ data: { id: P1, created_at: NOW } }, { data: versionRow(P1, 1) });

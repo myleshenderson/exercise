@@ -22,19 +22,19 @@ export const seedDays: WorkoutDay[] = [
   {
     id: "leg-day", name: "Leg Day", position: 0,
     exerciseIds: ["leg-press", "leg-curl", "leg-extension", "seated-calf-raise", "hip-thrust", "core-crunch"],
-    programId: null, programPosition: null, programName: null, isAvailable: true,
+    programId: null, programPosition: null, programName: null, isAvailable: true, ridePlanId: null,
   },
   {
     id: "upper-day", name: "Upper Day", position: 1,
     exerciseIds: ["chest-press", "seated-row", "shoulder-press", "lat-pulldown", "lateral-raise", "triceps-pushdown"],
-    programId: null, programPosition: null, programName: null, isAvailable: true,
+    programId: null, programPosition: null, programName: null, isAvailable: true, ridePlanId: null,
   },
 ];
 
 // One prior session per day so "last time" has data to show.
 export const seedSessions: Session[] = [
   {
-    id: "seed-leg", workoutDayId: "leg-day", performedOn: "2026-06-18",
+    id: "seed-leg", workoutDayId: "leg-day", performedOn: "2026-06-18", ridePlanId: null, ridePlanVersion: null, completedAt: null,
     exercises: [
       { exerciseId: "leg-press", sets: [{ setNumber: 1, weight: 150, reps: 12 }, { setNumber: 2, weight: 150, reps: 12 }, { setNumber: 3, weight: 150, reps: 12 }] },
       { exerciseId: "leg-curl", sets: [{ setNumber: 1, weight: 105, reps: 10 }, { setNumber: 2, weight: 105, reps: 10 }, { setNumber: 3, weight: 105, reps: 10 }] },
@@ -45,7 +45,7 @@ export const seedSessions: Session[] = [
     ],
   },
   {
-    id: "seed-upper", workoutDayId: "upper-day", performedOn: "2026-06-20",
+    id: "seed-upper", workoutDayId: "upper-day", performedOn: "2026-06-20", ridePlanId: null, ridePlanVersion: null, completedAt: null,
     exercises: [
       { exerciseId: "chest-press", sets: [{ setNumber: 1, weight: 70, reps: 12 }, { setNumber: 2, weight: 70, reps: 12 }, { setNumber: 3, weight: 70, reps: 12 }, { setNumber: 4, weight: 70, reps: 12 }] },
       { exerciseId: "seated-row", sets: [{ setNumber: 1, weight: 75, reps: 10 }, { setNumber: 2, weight: 75, reps: 10 }, { setNumber: 3, weight: 75, reps: 10 }, { setNumber: 4, weight: 75, reps: 10 }] },

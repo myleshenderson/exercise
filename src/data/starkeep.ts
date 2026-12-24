@@ -31,7 +31,15 @@
  * No `user_id` anywhere: Starkeep scopes rows to the caller underneath the
  * row API.
  */
-import type { DataLayer, DayLookup } from "./DataLayer.js";
+import {
+  assertCompleteRideSessionInput,
+  dayNotFound,
+  ridePlanInUse,
+  ridePlanNotFound,
+  sameRide,
+  type DataLayer,
+  type DayLookup,
+} from "./DataLayer.js";
 import type { Exercise, Program, Session, SetEntry, WorkoutDay } from "../types.js";
 import { nextAvailablePositionByProgram, isDayAvailable } from "../lib/programAvailability.js";
 import { compareText } from "../analysis/sqlSemantics.js";
@@ -72,6 +80,8 @@ interface DayRow {
   position: number;
   program_id: string | null;
   program_position: number | null;
+  /** AI-898; absent on a row written before the column was declared. */
+  ride_plan_id?: string | null;
   created_at: string;
   archived_at: string | null;
 }
@@ -94,12 +104,28 @@ interface SchemeHistoryRow {
   recorded_at: string;
 }
 
-interface SessionRow {
+/** `sessions`. The ride columns (AI-898) are absent on a row written before they were declared. */
+export interface SessionRow {
   [key: string]: unknown;
   id: string;
   workout_day_id: string | null;
   performed_on: string;
   created_at: string;
+  ride_plan_id?: string | null;
+  ride_plan_version?: number | null;
+  completed_at?: string | null;
+}
+
+/** A session row's fields other than its sets; a missing ride column reads as null. */
+export function fromSessionRow(s: SessionRow): Omit<Session, "exercises"> {
+  return {
+    id: s.id,
+    workoutDayId: s.workout_day_id ?? null,
+    performedOn: s.performed_on,
+    ridePlanId: s.ride_plan_id ?? null,
+    ridePlanVersion: s.ride_plan_version == null ? null : Number(s.ride_plan_version),
+    completedAt: s.completed_at ?? null,
+  };
 }
 
 interface SetRow {
@@ -233,9 +259,7 @@ export function createStarkeepDataLayerFromRows(rows: RowClient): DataLayer {
         else byExercise.set(row.exercise_id, [toSetEntry(row)]);
       }
       return {
-        id: s.id,
-        workoutDayId: s.workout_day_id,
-        performedOn: s.performed_on,
+        ...fromSessionRow(s),
         exercises: [...byExercise.entries()].map(([exerciseId, exSets]) => ({ exerciseId, sets: exSets })),
       };
     });
@@ -252,6 +276,8 @@ export function createStarkeepDataLayerFromRows(rows: RowClient): DataLayer {
   async function dayLinks(dayId: string): Promise<LinkRow[]> {
     return rows.selectAll<LinkRow>(T.links, { where: { workout_day_id: dayId }, order: ["position.asc"] });
   }
+
+  const ridePlans = createRidePlans(rows);
 
   async function exerciseUsage(exerciseId: string): Promise<"day" | "history" | null> {
     if (await first(T.links, { exercise_id: exerciseId })) return "day";
@@ -307,6 +333,7 @@ export function createStarkeepDataLayerFromRows(rows: RowClient): DataLayer {
           position: d.position,
           program_id: null,
           program_position: null,
+          ride_plan_id: null,
           created_at: at,
           archived_at: null,
         };
@@ -395,15 +422,19 @@ export function createStarkeepDataLayerFromRows(rows: RowClient): DataLayer {
         programPosition: d.program_position,
       }));
 
-      // supabase.ts: sessions inner-joined to session_sets → days with at least
-      // one non-empty session. Only programmed days use it, so only those are asked.
+      // supabase.ts: days with a session that has at least one set, or a
+      // finished ride (completed_at set, AI-898). Only programmed days use
+      // it, so only those are asked.
       const programmedDayIds = availabilityInput.filter((d) => d.programId !== null).map((d) => d.id);
       const completed = new Set<string>();
       if (programmedDayIds.length > 0) {
         const sessionRows = await selectIn<SessionRow>(rows, T.sessions, "workout_day_id", programmedDayIds, {
-          select: ["id", "workout_day_id"],
+          select: ["id", "workout_day_id", "completed_at"],
         });
-        const dayBySession = new Map(sessionRows.map((s) => [s.id, s.workout_day_id as string]));
+        for (const s of sessionRows) if (s.completed_at != null) completed.add(s.workout_day_id as string);
+        const dayBySession = new Map(
+          sessionRows.filter((s) => !completed.has(s.workout_day_id as string)).map((s) => [s.id, s.workout_day_id as string]),
+        );
         for (const part of chunks([...dayBySession.keys()])) {
           const { groups } = await rows.aggregate<{ session_id: string }>(T.sets, {
             where: { session_id: { in: part } },
@@ -438,6 +469,7 @@ export function createStarkeepDataLayerFromRows(rows: RowClient): DataLayer {
           programPosition: effective.programId ? d.program_position : null,
           programName: effective.programId ? programsById.get(effective.programId)! : null,
           isAvailable: isDayAvailable(effective, nextByProgram),
+          ridePlanId: d.ride_plan_id ?? null,
         };
       });
     },
@@ -454,13 +486,14 @@ export function createStarkeepDataLayerFromRows(rows: RowClient): DataLayer {
         position: 0, // Postgres `default 0`; supabase.ts inserts only the name.
         program_id: null,
         program_position: null,
+        ride_plan_id: null,
         created_at: now(),
         archived_at: null,
       };
       await rows.insert(T.days, row);
       return {
         id: row.id, name: row.name, position: row.position, exerciseIds: [],
-        programId: null, programPosition: null, programName: null, isAvailable: true,
+        programId: null, programPosition: null, programName: null, isAvailable: true, ridePlanId: null,
       };
     },
     async deleteDay(id) {
@@ -580,9 +613,17 @@ export function createStarkeepDataLayerFromRows(rows: RowClient): DataLayer {
         .map(toSetEntry);
     },
     async startSession(workoutDayId, date) {
-      const row: SessionRow = { id: newId(), workout_day_id: workoutDayId, performed_on: date, created_at: now() };
+      const row: SessionRow = {
+        id: newId(),
+        workout_day_id: workoutDayId,
+        performed_on: date,
+        created_at: now(),
+        ride_plan_id: null,
+        ride_plan_version: null,
+        completed_at: null,
+      };
       await rows.insert(T.sessions, row);
-      return { id: row.id, workoutDayId: row.workout_day_id, performedOn: row.performed_on, exercises: [] };
+      return { ...fromSessionRow(row), exercises: [] };
     },
     getSession: (id) => loadSession(id),
     async getLastSessionForDay(workoutDayId) {
@@ -642,7 +683,48 @@ export function createStarkeepDataLayerFromRows(rows: RowClient): DataLayer {
       await removeEach(T.sets, await idsWhere(T.sets, { session_id: id }));
       await rows.remove(T.sessions, { id });
     },
+    async setDayRidePlan(dayId, ridePlanId) {
+      if (ridePlanId !== null && !(await ridePlans.getRidePlan(ridePlanId))) throw ridePlanNotFound(ridePlanId);
+      const day = await first<DayRow>(T.days, { id: dayId });
+      if (!day || day.archived_at !== null) throw dayNotFound(dayId);
+      const { skipped } = await rows.patch(T.days, { id: dayId }, { ride_plan_id: ridePlanId });
+      if (skipped === "missing") throw dayNotFound(dayId);
+    },
+    async completeRideSession(input) {
+      // Read, then insert or patch: two concurrent calls on one device can
+      // both find no session and insert two for the same day and date. The
+      // row API has no unique index to stop it (Supabase's
+      // sessions_one_ride_per_day_date does); left as is, since one device
+      // finishes one ride at a time.
+      assertCompleteRideSessionInput(input);
+      const { workoutDayId, ridePlanId, ridePlanVersion, date } = input;
+      if (!(await ridePlans.getRidePlan(ridePlanId, ridePlanVersion))) throw ridePlanNotFound(ridePlanId);
+      if (workoutDayId !== null && !(await first<DayRow>(T.days, { id: workoutDayId }))) throw dayNotFound(workoutDayId);
+      // getSessionForDayAndDate's pick (newest created_at); with no day, the
+      // newest day-less session on that date holding this plan.
+      const where: Where =
+        workoutDayId !== null
+          ? { workout_day_id: workoutDayId, performed_on: date }
+          : { workout_day_id: null, performed_on: date, ride_plan_id: ridePlanId };
+      const existing = await first<SessionRow>(T.sessions, where, ["created_at.desc"]);
+      const completed_at = (sameRide(existing, input) && existing?.completed_at) || now();
+      const ride = { ride_plan_id: ridePlanId, ride_plan_version: ridePlanVersion, completed_at };
+      if (existing) {
+        const { skipped } = await rows.patch(T.sessions, { id: existing.id }, ride);
+        const saved = skipped === "missing" ? null : await loadSession(existing.id);
+        if (!saved) throw new Error(`Session ${existing.id} was deleted while the ride was being saved`);
+        return saved;
+      }
+      const row: SessionRow = { id: newId(), workout_day_id: workoutDayId, performed_on: date, created_at: now(), ...ride };
+      await rows.insert(T.sessions, row);
+      return { ...fromSessionRow(row), exercises: [] };
+    },
     ...createRideAnalytics(rows),
-    ...createRidePlans(rows),
+    ...ridePlans,
+    async deleteRidePlan(planId) {
+      const user = await first<DayRow>(T.days, { ride_plan_id: planId, ...LIVE });
+      if (user) throw ridePlanInUse(planId, user.name);
+      await ridePlans.deleteRidePlan(planId);
+    },
   };
 }

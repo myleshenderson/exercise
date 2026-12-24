@@ -101,6 +101,8 @@ interface SkDay extends Row {
   position: number;
   program_id: string | null;
   program_position: number | null;
+  /** AI-898; absent on a row written before the column was declared. */
+  ride_plan_id?: string | null;
   created_at: string;
   archived_at: string | null;
 }
@@ -127,6 +129,8 @@ interface SkSession extends Row {
   workout_day_id: string | null;
   performed_on: string;
   created_at: string;
+  /** AI-898: when a ride was finished; absent on a row written before the column was declared. */
+  completed_at?: string | null;
 }
 
 interface SkSet extends Row {
@@ -385,15 +389,15 @@ export function createStarkeepHandlers(data: DataLayer, rows: RowClient): McpToo
           rows.selectAll<SkProgram>(T.programs),
           rows.selectAll<SkLink>(T.links, { order: ["position.asc"] }),
           rows.selectAll<SkExercise>(T.exercises),
-          rows.selectAll<SkSession>(T.sessions, { select: ["id", "workout_day_id"] }),
+          rows.selectAll<SkSession>(T.sessions, { select: ["id", "workout_day_id", "completed_at"] }),
           rows.selectAll<SkSet>(T.sets, { select: ["session_id"] }),
         ]);
         return getDayTemplates({
-          workoutDays: days.map(toDayRow),
+          workoutDays: days.map((d) => ({ ...toDayRow(d), ride_plan_id: d.ride_plan_id ?? null })),
           programs: programs.map(toProgramRow),
           workoutDayExercises: links.map(toLinkRow),
           exercises: exercises.map(toExerciseRow),
-          sessions: sessions.map((s) => ({ id: s.id, workout_day_id: s.workout_day_id ?? null })),
+          sessions: sessions.map((s) => ({ id: s.id, workout_day_id: s.workout_day_id ?? null, completed_at: s.completed_at ?? null })),
           sessionSets: sets.map((s) => ({ session_id: s.session_id })),
         });
       }),
